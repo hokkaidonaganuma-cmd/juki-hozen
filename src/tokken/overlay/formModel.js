@@ -39,6 +39,10 @@ export const REPAIR_MARKS = [
 ];
 
 // 1行の状態から 検査結果（良/不良）を決める
+// 検査方法のうち、レ・○を付けるもの（器具を使う方法＝スケール・回転計などには付けない）
+export const MARKED_METHODS = ['目視', '操作', '聴診', '触診'];
+export const isMarkedMethod = (m) => MARKED_METHODS.includes(m?.label);
+
 export function rowResult(rv) {
   if (!rv) return '';
   const vals = Object.values(rv.contents || {});

@@ -1,4 +1,4 @@
-import { rowResult, isOmitted, omitOn } from './formModel.js';
+import { rowResult, isOmitted, omitOn, isMarkedMethod } from './formModel.js';
 
 const mm = (v) => `${v}mm`;
 const INK = '#0b2a8a'; // 画面上の記入色（印刷時は黒）
@@ -94,7 +94,7 @@ export default function OverlaySheet({ form, values, showBg = true, editing, sel
               if (r.place && res === 'na') els.push(<Strike key="ps" b={r.place} />);
               // 検査方法
               r.methods?.forEach((c, i) => {
-                if (res === 'na' || !res) return;
+                if (res === 'na' || !res || !isMarkedMethod(c)) return;
                 if (res === 'ng') { if (rv.methods?.[i]) els.push(<Circle key={`mn${i}`} b={c} />); return; }
                 // 良：検査方法の各項目にもレ（検査内容と同じ位置どり）
                 if (v.opts?.contentMarks !== false || rv.methods?.[i]) els.push(<Mark key={`mo${i}`} x={c.x + 1.2} y={c.y + c.h / 2} size={2.8}>レ</Mark>);

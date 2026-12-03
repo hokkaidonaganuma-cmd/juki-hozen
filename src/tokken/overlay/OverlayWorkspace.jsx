@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import OverlaySheet from './OverlaySheet.jsx';
-import { HEADER_KEYS, BOX_KEYS, REPAIR_MARKS, rowResult, buildRequests, isOmitted, omitOn } from './formModel.js';
+import { HEADER_KEYS, BOX_KEYS, REPAIR_MARKS, rowResult, buildRequests, isOmitted, omitOn, isMarkedMethod } from './formModel.js';
 import './overlay.css';
 
 const CYCLE = { '': 'ok', ok: 'ng', ng: 'na', na: '' };
@@ -140,10 +140,10 @@ function Entry({ form, values, onChange, dateText, aiNotes }) {
               </div>
               {res === 'ng' && (
                 <div className="ov-ng-wrap">
-                  {(r.methods || []).length > 0 && (
+                  {(r.methods || []).some(isMarkedMethod) && (
                     <div className="ov-chips methods">
                       <span className="tk-muted">判定に用いた方法（○で囲む）</span>
-                      {r.methods.map((m, i) => (
+                      {r.methods.map((m, i) => isMarkedMethod(m) && (
                         <button key={i} className={`ov-chip small ${rv.methods?.[i] ? 'ng' : ''}`}
                           onClick={() => setRow(r.id, { methods: { ...rv.methods, [i]: !rv.methods?.[i] } })}>{m.label}</button>
                       ))}
