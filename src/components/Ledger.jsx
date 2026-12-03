@@ -877,6 +877,119 @@ function MachineDeleteManager({ machines, onDelete }) {
 }
 
 /* --------------------------- Branding settings -------------------------- */
+/* ------------------------- AI判定（Gemini）のAPIキー ------------------------- */
+function ApiKeySettings() {
+  const [status, setStatus] = useState(null); // null（未登録） | { key_hint, updated_at }
+  const [loaded, setLoaded] = useState(false);
+  const [keyInput, setKeyInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    api
+      .fetchGeminiKeyStatus()
+      .then(setStatus)
+      .catch((err) => setError(err.message || "登録状況を読み込めませんでした。"))
+      .finally(() => setLoaded(true));
+  }, []);
+
+  const run = async (fn) => {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await fn();
+    } catch (err) {
+      setError(err.message || "処理に失敗しました。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = () =>
+    run(async () => {
+      const v = keyInput.trim();
+      if (!v) throw new Error("API キーを入力してください。");
+      await api.saveGeminiKey(v);
+      setKeyInput("");
+      setStatus(await api.fetchGeminiKeyStatus());
+      setMessage("保存しました。「接続テスト」で使えるか確認できます。");
+    });
+
+  const test = () =>
+    run(async () => {
+      await api.testGeminiKey();
+      setMessage("接続できました。記録表の「AI判定」が使えます。");
+    });
+
+  const remove = () => {
+    if (!window.confirm("登録した API キーを削除しますか？削除すると AI判定は使えなくなります。")) return;
+    run(async () => {
+      await api.deleteGeminiKey();
+      setStatus(null);
+      setMessage("削除しました。");
+    });
+  };
+
+  return (
+    <div className="master-card">
+      <h3>AI判定（Gemini）</h3>
+      <p className="master-desc">
+        特定自主検査記録表の「型式から装備と注意点を判定」で使う、Google Gemini の API キーを登録します。キーは利用者ごとに保存され、ほかの利用者からは見えません。
+      </p>
+      <p className="api-key-status">
+        {!loaded
+          ? "読み込み中…"
+          : status
+            ? `登録済み：••••${status.key_hint}（${fmtDate(String(status.updated_at).slice(0, 10))} 更新）`
+            : "未登録"}
+      </p>
+      <Field label={status ? "新しい API キーに変更" : "API キー"}>
+        <div className="inline-add">
+          <input
+            className="input"
+            type="password"
+            autoComplete="off"
+            placeholder="AIza… で始まるキーを貼り付け"
+            value={keyInput}
+            onChange={(e) => setKeyInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                save();
+              }
+            }}
+            disabled={busy}
+          />
+          <button type="button" className="btn btn-primary btn-sm" onClick={save} disabled={busy || !keyInput.trim()}>
+            保存
+          </button>
+        </div>
+      </Field>
+      {status && (
+        <div className="backup-actions">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={test} disabled={busy}>
+            接続テスト
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm btn-danger" onClick={remove} disabled={busy}>
+            キーを削除
+          </button>
+        </div>
+      )}
+      <p className="picker-hint">
+        キーは{" "}
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+          Google AI Studio
+        </a>{" "}
+        で作れます（Google アカウントが必要）。無料枠では、送った内容が Google のサービス改善に使われる場合があります。
+      </p>
+      {message && <p className="success-text">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </div>
+  );
+}
+
 function BrandingSettings({ profile, onUpdate }) {
   const [titleValue, setTitleValue] = useState((profile && profile.app_title) || "");
   const [titleSaving, setTitleSaving] = useState(false);
@@ -1194,6 +1307,7 @@ function MasterPage({
         />
         <MachineDeleteManager machines={machines} onDelete={onDeleteMachine} />
         <BrandingSettings profile={profile} onUpdate={onUpdateProfile} />
+        <ApiKeySettings />
         <BackupCard profile={profile} />
       </div>
     </div>

@@ -1,8 +1,8 @@
 // Vercel サーバー関数：型式から装備の有無と点検の注意点を Gemini で判定する
-// 必要な環境変数（Vercel の Settings → Environment Variables）
-//   GEMINI_API_KEY … Google AI Studio で作ったキー（必須）
+// Gemini の API キーは利用者ごとに「⚙ マスタ編集 → AI判定（Gemini）」で登録したもの（user_api_keys 表）を使う。
+// 環境変数（Vercel の Settings → Environment Variables）
 //   GEMINI_MODEL   … 使うモデル（任意。既定は gemini-flash-latest）
-//   VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY … ログイン確認用（保全台帳で設定済みのもの）
+//   VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY … ログイン確認・キーの読み出し用（保全台帳で設定済みのもの）
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
@@ -12,6 +12,26 @@ async function loggedIn(req) {
   if (!auth.startsWith('Bearer ') || !SUPABASE_URL || !SUPABASE_KEY) return false;
   const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { Authorization: auth, apikey: SUPABASE_KEY } });
   return r.ok;
+}
+
+// ログイン中の利用者が登録した Gemini キーを読む（行単位のアクセス制限で本人の行だけが返る）
+async function userGeminiKey(req) {
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/user_api_keys?select=gemini_api_key`, {
+    headers: { Authorization: req.headers.authorization, apikey: SUPABASE_KEY },
+  });
+  if (!r.ok) return '';
+  const rows = await r.json().catch(() => []);
+  return (rows[0] && rows[0].gemini_api_key) || '';
+}
+
+// キーが使えるかだけを確かめる（モデル一覧を1件取得）
+async function testKey(apiKey) {
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {
+    headers: { 'x-goog-api-key': apiKey },
+  });
+  if (r.ok) return { ok: true };
+  const data = await r.json().catch(() => ({}));
+  return { ok: false, error: data.error?.message || String(r.status) };
 }
 
 function buildPrompt({ maker, model, kishu, formName, rows }) {
@@ -43,11 +63,11 @@ const SCHEMA = {
   required: ['not_equipped', 'notes'],
 };
 
-async function callGemini(model, prompt) {
+async function callGemini(apiKey, model, prompt) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   return fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: SCHEMA },
@@ -57,17 +77,25 @@ async function callGemini(model, prompt) {
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
-  if (!process.env.GEMINI_API_KEY) return res.status(500).json({ error: 'Vercel に GEMINI_API_KEY が設定されていません。' });
   if (!(await loggedIn(req))) return res.status(401).json({ error: 'ログインが必要です（保全台帳にログインした状態で使ってください）。' });
 
+  const apiKey = await userGeminiKey(req);
+  if (!apiKey) {
+    return res.status(400).json({ error: 'Gemini の API キーが登録されていません。保全台帳の「⚙ マスタ編集 → AI判定（Gemini）」で登録してください。' });
+  }
+
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+  if (body.test) {
+    const t = await testKey(apiKey);
+    return t.ok ? res.status(200).json({ ok: true }) : res.status(400).json({ error: `キーが使えません：${t.error}` });
+  }
   if (!body.model || !Array.isArray(body.rows)) return res.status(400).json({ error: '型式と検査項目が必要です。' });
   const prompt = buildPrompt(body);
 
   const models = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean);
   let last = '';
   for (const m of models) {
-    const r = await callGemini(m, prompt);
+    const r = await callGemini(apiKey, m, prompt);
     if (r.status === 404) { last = `${m} が見つかりません`; continue; }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) return res.status(502).json({ error: `Gemini エラー：${data.error?.message || r.status}` });

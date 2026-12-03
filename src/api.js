@@ -69,6 +69,54 @@ export async function updateProfile(userId, updates) {
   return data;
 }
 
+/* ------------------------ API keys (AI判定) ------------------------ */
+
+// 画面には登録の有無と末尾4文字だけを返す（キー本体は読まない）
+export async function fetchGeminiKeyStatus() {
+  const { data, error } = await supabase.from("user_api_keys").select("key_hint, updated_at").maybeSingle();
+  if (error) throw error;
+  return data && data.key_hint ? data : null;
+}
+
+export async function saveGeminiKey(apiKey) {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error("ログインが必要です。");
+  const key = apiKey.trim();
+  const { error } = await supabase.from("user_api_keys").upsert(
+    { owner_id: user.id, gemini_api_key: key, key_hint: key.slice(-4), updated_at: new Date().toISOString() },
+    { onConflict: "owner_id" }
+  );
+  if (error) throw error;
+}
+
+export async function deleteGeminiKey() {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error("ログインが必要です。");
+  const { error } = await supabase.from("user_api_keys").delete().eq("owner_id", user.id);
+  if (error) throw error;
+}
+
+// 登録済みのキーで Gemini につながるかをサーバー（/api/equip）経由で確かめる
+export async function testGeminiKey() {
+  const session = await getSession();
+  let res;
+  try {
+    res = await fetch("/api/equip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token || ""}` },
+      body: JSON.stringify({ test: true }),
+    });
+  } catch {
+    throw new Error("接続テストができませんでした。公開版（Vercel）で試してください（手元の npm run dev では動きません）。");
+  }
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `接続テストに失敗しました（${res.status}）`);
+}
+
 /* ---------------------------- Photos ---------------------------- */
 
 // folder は "machines" または "records" を想定
