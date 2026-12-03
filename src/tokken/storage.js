@@ -41,37 +41,45 @@ export function createLocalStore(prefix = 'tokken') {
   };
 }
 
-export function createSupabaseStore(supabase) {
+// getOwner：共有している台帳の持ち主のID（チーム機能）。なければログイン中の本人
+export function createSupabaseStore(supabase, getOwner = () => null) {
   const must = ({ data, error }) => { if (error) throw error; return data; };
   return {
     kind: 'supabase',
     async getAccessToken() { const { data } = await supabase.auth.getSession(); return data.session?.access_token; },
     async isFirstRun() { return false; },
-    async listMachines() { return must(await supabase.from('tokken_machines').select('*').order('name')); },
+    async listMachines() {
+      let q = supabase.from('tokken_machines').select('*').order('name');
+      if (getOwner()) q = q.eq('user_id', getOwner());
+      return must(await q);
+    },
     async saveMachine(m) {
       const { id, updated_at, ...rest } = m; // eslint-disable-line no-unused-vars
-      const q = id ? supabase.from('tokken_machines').update(rest).eq('id', id) : supabase.from('tokken_machines').insert(rest);
+      const q = id ? supabase.from('tokken_machines').update(rest).eq('id', id) : supabase.from('tokken_machines').insert(getOwner() ? { ...rest, user_id: getOwner() } : rest);
       return must(await q.select().single());
     },
     async deleteMachine(id) { must(await supabase.from('tokken_machines').delete().eq('id', id)); },
     async listRecords(machineId) {
       let q = supabase.from('tokken_records').select('*').order('inspected_on', { ascending: false });
       if (machineId) q = q.eq('machine_id', machineId);
+      if (getOwner()) q = q.eq('user_id', getOwner());
       return must(await q);
     },
     async saveRecord(r) {
       const { id, updated_at, ...rest } = r; // eslint-disable-line no-unused-vars
-      const q = id ? supabase.from('tokken_records').update(rest).eq('id', id) : supabase.from('tokken_records').insert(rest);
+      const q = id ? supabase.from('tokken_records').update(rest).eq('id', id) : supabase.from('tokken_records').insert(getOwner() ? { ...rest, user_id: getOwner() } : rest);
       return must(await q.select().single());
     },
     async deleteRecord(id) { must(await supabase.from('tokken_records').delete().eq('id', id)); },
     async getSettings() {
-      const rows = must(await supabase.from('tokken_settings').select('data').limit(1));
+      let q = supabase.from('tokken_settings').select('data').limit(1);
+      if (getOwner()) q = q.eq('user_id', getOwner());
+      const rows = must(await q);
       return rows?.[0]?.data || {};
     },
     async saveSettings(s) {
       const { data: { user } } = await supabase.auth.getUser();
-      must(await supabase.from('tokken_settings').upsert({ user_id: user.id, data: s }));
+      must(await supabase.from('tokken_settings').upsert({ user_id: getOwner() || user.id, data: s }));
       return s;
     },
   };

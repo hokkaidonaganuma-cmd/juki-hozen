@@ -5,7 +5,7 @@ import TokkenApp from "../tokken/TokkenApp.jsx";
 import { createSupabaseStore } from "../tokken/storage.js";
 
 // 特定自主検査記録表（Supabaseに保存）
-const tokkenStore = createSupabaseStore(supabase);
+const tokkenStore = createSupabaseStore(supabase, () => api.getWorkspace().ownerId);
 import {
   Hanko,
   Overlay,
@@ -492,7 +492,7 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
     <div className="detail">
       <div className="detail-top-row">
         <button className="back-link" onClick={onBack}>← 一覧に戻る</button>
-        <button className="btn btn-ghost btn-sm" onClick={onEditMachine}>機械情報を編集</button>
+        {onEditMachine && <button className="btn btn-ghost btn-sm" onClick={onEditMachine}>機械情報を編集</button>}
       </div>
 
       <div className="detail-card">
@@ -537,7 +537,7 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
 
       <div className="history-head">
         <h3>整備履歴</h3>
-        <button className="btn btn-primary btn-sm" onClick={onAddRecord}>＋ 整備記録を追加</button>
+        {onAddRecord && <button className="btn btn-primary btn-sm" onClick={onAddRecord}>＋ 整備記録を追加</button>}
       </div>
 
       {sortedRecords.length === 0 ? (
@@ -556,9 +556,12 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
                   <div className="record-date">{fmtDate(r.date)}</div>
                   {r.memo && <p className="record-memo">{r.memo}</p>}
                   <div className="record-row-actions">
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => onEditRecord(r)}>
-                      編集
-                    </button>
+                    {onEditRecord && (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => onEditRecord(r)}>
+                        編集
+                      </button>
+                    )}
+                    {onDeleteRecord && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm btn-danger"
@@ -570,6 +573,7 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
                     >
                       削除
                     </button>
+                    )}
                   </div>
                 </div>
                 <div className="record-main">
@@ -681,15 +685,15 @@ function SearchResultRow({ machine, onSelect }) {
   );
 }
 
-function MachineSearch({ machines, quickMakerOptions, onSelect, onAddMachine, query, setQuery, quickFilter, setQuickFilter }) {
+// 検索語に当てはまる機械か（管理番号・機種・メーカー・型式・車体番号・場所。空白区切りはすべて含むもの）
+function matchesQuery(m, query) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = [m.kanri_no, m.kishu, m.maker, m.katashiki, m.chassis_no, m.basho].join(" ").toLowerCase();
+  return words.every((w) => text.includes(w));
+}
 
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    return byKanriNo(
-      machines.filter((m) => [m.kanri_no, m.kishu, m.maker, m.katashiki].join(" ").toLowerCase().includes(q))
-    ).slice(0, 8);
-  }, [machines, query]);
+function MachineSearch({ machines, quickMakerOptions, onSelect, onAddMachine, query, setQuery, quickFilter, setQuickFilter }) {
 
   const namedMakers = useMemo(
     () => quickMakerOptions.map((o) => o.value).filter((v) => v !== "その他"),
@@ -727,15 +731,6 @@ function MachineSearch({ machines, quickMakerOptions, onSelect, onAddMachine, qu
           setQuickFilter(null);
         }}
       />
-      {query.trim() && (
-        <div className="machine-search-results">
-          {results.length === 0 ? (
-            <p className="picker-hint">該当する機械が見つかりません。</p>
-          ) : (
-            results.map((m) => <SearchResultRow key={m.id} machine={m} onSelect={handleSelect} />)
-          )}
-        </div>
-      )}
 
       {quickMakerOptions.length > 0 && (
         <>
@@ -878,6 +873,284 @@ function MachineDeleteManager({ machines, onDelete }) {
 
 /* --------------------------- Branding settings -------------------------- */
 /* ------------------------- AI判定（Gemini）のAPIキー ------------------------- */
+/* ----------------------- Team members（メンバーと権限） ----------------------- */
+const ROLE_OPTIONS = [
+  { v: "admin", label: "管理者", desc: "機械の登録・編集・削除、マスタ編集、メンバー管理" },
+  { v: "editor", label: "記入者", desc: "整備記録・特定自主検査の記入と編集だけ" },
+  { v: "viewer", label: "閲覧のみ", desc: "見るだけ（変更できない）" },
+];
+
+function TeamSettings() {
+  const [members, setMembers] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("editor");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const load = () =>
+    api
+      .fetchTeamMembers()
+      .then(setMembers)
+      .catch((err) =>
+        setError(
+          /team_members/.test(err.message || "")
+            ? "メンバー管理を使うには、Supabase で supabase/team.sql を実行してください。"
+            : err.message || "メンバーを読み込めませんでした。"
+        )
+      )
+      .finally(() => setLoaded(true));
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const run = async (fn) => {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await fn();
+    } catch (err) {
+      setError(err.message || "処理に失敗しました。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const invite = () =>
+    run(async () => {
+      const v = email.trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) throw new Error("メールアドレスを正しく入力してください。");
+      await api.inviteTeamMember(v, role);
+      setEmail("");
+      await load();
+      setMessage(`${v} を招待しました。その人がこのメールアドレスで新規登録（またはログイン）すると、この台帳が使えるようになります。`);
+    });
+
+  const changeRole = (m, r) =>
+    run(async () => {
+      await api.updateTeamMemberRole(m.email, r);
+      setMembers((prev) => prev.map((x) => (x.email === m.email ? { ...x, role: r } : x)));
+    });
+
+  const remove = (m) => {
+    if (!window.confirm(`${m.email} をメンバーから外しますか？この台帳を見られなくなります。`)) return;
+    run(async () => {
+      await api.removeTeamMember(m.email);
+      setMembers((prev) => prev.filter((x) => x.email !== m.email));
+    });
+  };
+
+  return (
+    <div className="master-card">
+      <h3>メンバーと権限</h3>
+      <p className="master-desc">
+        この台帳を使う人を、一人ずつ自分のメールアドレスで招待します。共有のログインをやめて、各自のログインに切り替えると、誰が何をできるかを分けられます。
+      </p>
+      <ul className="team-role-help">
+        {ROLE_OPTIONS.map((o) => (
+          <li key={o.v}><b>{o.label}</b>：{o.desc}</li>
+        ))}
+      </ul>
+      {!loaded ? (
+        <p className="picker-hint">読み込み中…</p>
+      ) : members.length === 0 ? (
+        <p className="picker-hint">まだメンバーはいません（今のログインは常に管理者です）。</p>
+      ) : (
+        <div className="team-list">
+          {members.map((m) => (
+            <div className="team-row" key={m.email}>
+              <span className="team-email">
+                {m.email}
+                {!m.member_id && <span className="team-pending">招待中（未ログイン）</span>}
+              </span>
+              <select className="input team-role" value={m.role} disabled={busy} onChange={(e) => changeRole(m, e.target.value)}>
+                {ROLE_OPTIONS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+              </select>
+              <button type="button" className="btn btn-ghost btn-sm btn-danger" disabled={busy} onClick={() => remove(m)}>外す</button>
+            </div>
+          ))}
+        </div>
+      )}
+      <Field label="メンバーを招待">
+        <div className="inline-add">
+          <input
+            className="input"
+            type="email"
+            placeholder="招待する人のメールアドレス"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            disabled={busy}
+          />
+          <select className="input team-role" value={role} onChange={(e) => setRole(e.target.value)} disabled={busy}>
+            {ROLE_OPTIONS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+          </select>
+          <button type="button" className="btn btn-primary btn-sm" onClick={invite} disabled={busy || !email.trim()}>
+            招待
+          </button>
+        </div>
+      </Field>
+      <p className="picker-hint">
+        招待された人は、ログイン画面の「新規登録」から、招待されたメールアドレスでアカウントを作ってください。ログインすると自動でこの台帳が開きます。
+      </p>
+      {message && <p className="success-text">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </div>
+  );
+}
+
+/* ----------------------- 期限のメール通知 ----------------------- */
+function NotifySettings() {
+  const [enabled, setEnabled] = useState(false);
+  const [emails, setEmails] = useState("");
+  const [gmailUser, setGmailUser] = useState("");
+  const [pwHint, setPwHint] = useState("");
+  const [pwInput, setPwInput] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    api
+      .fetchNotifySettings()
+      .then((s) => {
+        setEnabled(!!s.enabled);
+        setEmails(s.emails || "");
+        setGmailUser(s.gmail_user || "");
+        setPwHint(s.password_hint || "");
+      })
+      .catch((err) =>
+        setError(
+          /notify_settings/.test(err.message || "")
+            ? "メール通知を使うには、Supabase で supabase/team.sql を実行してください。"
+            : err.message || "設定を読み込めませんでした。"
+        )
+      )
+      .finally(() => setLoaded(true));
+  }, []);
+
+  const run = async (fn) => {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await fn();
+    } catch (err) {
+      setError(err.message || "処理に失敗しました。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const list = emails.split(/[\s,、]+/).filter(Boolean);
+  const save = () =>
+    run(async () => {
+      const bad = list.find((v) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v));
+      if (bad) throw new Error(`メールアドレスの形がおかしいです：${bad}`);
+      if (enabled && !list.length) throw new Error("送り先のメールアドレスを入力してください。");
+      await api.saveNotifySettings({ enabled, emails: list.join("\n") });
+      setMessage(enabled ? "保存しました。毎朝7時ごろに期限を確認してメールします。" : "保存しました（通知はオフです）。");
+    });
+
+  const saveSender = () =>
+    run(async () => {
+      const u = gmailUser.trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(u)) throw new Error("送信元の Gmail アドレスを正しく入力してください。");
+      const pw = pwInput.replace(/\s/g, "");
+      if (pw && pw.length !== 16) throw new Error("アプリ パスワードは16文字です（空白は入れても入れなくてもOK）。");
+      if (!pw && !pwHint) throw new Error("アプリ パスワードを入力してください。");
+      await api.saveNotifySender({ gmailUser: u, appPassword: pw });
+      if (pw) setPwHint(pw.slice(-3));
+      setPwInput("");
+      setMessage("送信元を保存しました。「テストメールを送る」で届くか確かめられます。");
+    });
+
+  const test = () =>
+    run(async () => {
+      const out = await api.sendTestNotify();
+      setMessage(`${out.to}あてにテストメールを送りました（期限が近い・切れている機械 ${out.count}台）。`);
+    });
+
+  return (
+    <div className="master-card">
+      <h3>期限のメール通知</h3>
+      <p className="master-desc">
+        特定自主検査と車検の期限を毎朝確認し、期限の30日前・7日前・当日になった機械があればメールで知らせます。期限切れの機械は毎週月曜にまとめて知らせます。
+      </p>
+      {!loaded ? (
+        <p className="picker-hint">読み込み中…</p>
+      ) : (
+        <>
+          <label className="notify-toggle">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} disabled={busy} />
+            メールで知らせる
+          </label>
+          <Field label="送り先（複数は改行かカンマで区切る）">
+            <textarea
+              className="input"
+              rows={3}
+              placeholder={"senmu@example.com\nkoumu@example.com"}
+              value={emails}
+              onChange={(e) => setEmails(e.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <div className="backup-actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={save} disabled={busy}>保存</button>
+          </div>
+
+          <h4 className="notify-sub">送信元の Gmail</h4>
+          <p className="api-key-status">
+            {gmailUser && pwHint ? `登録済み：${gmailUser}（パスワード ••••${pwHint}）` : "未登録"}
+          </p>
+          <Field label="送信元の Gmail アドレス">
+            <input
+              className="input"
+              type="email"
+              autoComplete="off"
+              placeholder="example@gmail.com"
+              value={gmailUser}
+              onChange={(e) => setGmailUser(e.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <Field label={pwHint ? "アプリ パスワードを変更（変えないなら空欄）" : "アプリ パスワード（16文字）"}>
+            <input
+              className="input"
+              type="password"
+              autoComplete="new-password"
+              placeholder="xxxx xxxx xxxx xxxx"
+              value={pwInput}
+              onChange={(e) => setPwInput(e.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <div className="backup-actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={saveSender} disabled={busy || !gmailUser.trim()}>
+              送信元を保存
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={test} disabled={busy || !list.length || !pwHint}>
+              テストメールを送る
+            </button>
+          </div>
+          <p className="picker-hint">
+            アプリ パスワードは、Gmail のふだんのパスワードとは別のものです。Google アカウントで2段階認証をオンにしてから{" "}
+            <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">
+              アプリ パスワード
+            </a>{" "}
+            の画面で作れます。画面には末尾3文字だけを表示し、見られるのは管理者だけです。テストメールは、保存した送り先に今の期限の状況を送ります。
+          </p>
+        </>
+      )}
+      {message && <p className="success-text">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </div>
+  );
+}
+
 function ApiKeySettings() {
   const [status, setStatus] = useState(null); // null（未登録） | { key_hint, updated_at }
   const [loaded, setLoaded] = useState(false);
@@ -936,7 +1209,7 @@ function ApiKeySettings() {
     <div className="master-card">
       <h3>AI判定（Gemini）</h3>
       <p className="master-desc">
-        特定自主検査記録表の「型式から装備と注意点を判定」で使う、Google Gemini の API キーを登録します。キーは利用者ごとに保存され、ほかの利用者からは見えません。
+        特定自主検査記録表の「型式から装備と注意点を判定」で使う、Google Gemini の API キーを登録します。キーは台帳ごとに保存され、招待したメンバーも同じキーで AI を使えます。画面には末尾4文字だけを表示します。
       </p>
       <p className="api-key-status">
         {!loaded
@@ -1286,6 +1559,7 @@ function MasterPage({
   onDeleteMachine,
   profile,
   onUpdateProfile,
+  isOwner = true,
 }) {
   return (
     <div className="detail">
@@ -1306,7 +1580,9 @@ function MasterPage({
           onRemove={onRemoveOpt}
         />
         <MachineDeleteManager machines={machines} onDelete={onDeleteMachine} />
-        <BrandingSettings profile={profile} onUpdate={onUpdateProfile} />
+        <TeamSettings />
+        <NotifySettings />
+        {isOwner && <BrandingSettings profile={profile} onUpdate={onUpdateProfile} />}
         <ApiKeySettings />
         <BackupCard profile={profile} />
       </div>
@@ -1315,7 +1591,13 @@ function MasterPage({
 }
 
 /* -------------------------------- Ledger app --------------------------------- */
-export default function Ledger({ profile, onProfileChange, onSignOut }) {
+const ROLE_LABELS = { admin: "管理者", editor: "記入者", viewer: "閲覧のみ" };
+
+export default function Ledger({ profile, userId, workspace, onProfileChange, onSignOut }) {
+  const role = workspace?.role || "admin";
+  const isAdmin = role === "admin";
+  const canWrite = role !== "viewer";
+  const isOwner = !workspace || workspace.ownerId === userId;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [machines, setMachines] = useState([]);
@@ -1440,6 +1722,10 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
   );
 
   const visibleGroups = useMemo(() => {
+    // 検索中は、状態に関係なく当てはまる機械をすべて下の一覧に出す
+    if (searchQuery.trim()) {
+      return [{ key: "search", label: `「${searchQuery.trim()}」の検索結果`, list: byKanriNo(machines.filter((m) => matchesQuery(m, searchQuery))) }];
+    }
     if (statusFilter) {
       return [{ key: statusFilter, label: STATUS_LABELS[statusFilter], list: machinesByStatus[statusFilter] }];
     }
@@ -1447,7 +1733,7 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
     if (machinesByStatus.due.length) groups.push({ key: "due", label: "要点検", list: machinesByStatus.due });
     if (machinesByStatus.soon.length) groups.push({ key: "soon", label: "点検間近", list: machinesByStatus.soon });
     return groups;
-  }, [statusFilter, machinesByStatus]);
+  }, [statusFilter, machinesByStatus, machines, searchQuery]);
 
   const selected = machines.find((m) => m.id === selectedId) || null;
   const existingNos = machines.map((m) => m.kanri_no);
@@ -1515,6 +1801,19 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
     );
   };
 
+  // 特定自主検査の記録を保存したら、台帳の次回特定自主検査日（と稼働時間）もそろえる
+  const handleInspected = useCallback(async (ledgerId, nextDue, hours) => {
+    const m = machines.find((x) => x.id === ledgerId);
+    if (!m) return;
+    const patch = {};
+    if (nextDue && (!m.next_legal_date || nextDue > m.next_legal_date)) patch.next_legal_date = nextDue;
+    const h = Number(hours);
+    if (Number.isFinite(h) && h > (Number(m.hours) || 0)) patch.hours = h;
+    if (!Object.keys(patch).length) return;
+    await api.updateMachine(ledgerId, patch);
+    setMachines((prev) => prev.map((x) => (x.id === ledgerId ? { ...x, ...patch } : x)));
+  }, [machines]);
+
   const handleDeleteMachine = async (id) => {
     await api.deleteMachine(id);
     setMachines((prev) => prev.filter((m) => m.id !== id));
@@ -1574,19 +1873,23 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
             <h1>{(profile && profile.app_title) || "重機保全台帳"}</h1>
           </div>
           <div className="header-actions">
-            <span className="user-tag">{profile ? profile.display_name : ""} さん</span>
+            <span className="user-tag">
+              {profile ? profile.display_name : ""} さん{!isAdmin && `（${ROLE_LABELS[role]}）`}
+            </span>
             <button
               className="master-nav-btn"
               onClick={() => { setSelectedId(null); setPage(page === "tokken" ? "list" : "tokken"); }}
             >
               {page === "tokken" ? "← 一覧へ" : "📋 特定自主検査"}
             </button>
-            <button
-              className="master-nav-btn"
-              onClick={() => { setSelectedId(null); setPage(page === "master" ? "list" : "master"); }}
-            >
-              {page === "master" ? "← 一覧へ" : "⚙ マスタ編集"}
-            </button>
+            {isAdmin && (
+              <button
+                className="master-nav-btn"
+                onClick={() => { setSelectedId(null); setPage(page === "master" ? "list" : "master"); }}
+              >
+                {page === "master" ? "← 一覧へ" : "⚙ マスタ編集"}
+              </button>
+            )}
             <button className="master-nav-btn logout-btn" onClick={onSignOut}>ログアウト</button>
           </div>
         </div>
@@ -1594,9 +1897,9 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
 
       {page === "tokken" ? (
         <div className="content content-top tokken-wrap">
-          <TokkenApp store={tokkenStore} ledgerMachines={machines} />
+          <TokkenApp store={tokkenStore} ledgerMachines={machines} role={role} onInspected={handleInspected} />
         </div>
-      ) : page === "master" ? (
+      ) : page === "master" && isAdmin ? (
         <div className="content content-top">
           <MasterPage
             onBack={() => setPage("list")}
@@ -1615,6 +1918,7 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
             onDeleteMachine={handleDeleteMachine}
             profile={profile}
             onUpdateProfile={handleUpdateProfile}
+            isOwner={isOwner}
           />
         </div>
       ) : (
@@ -1656,7 +1960,7 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
                 machines={machines}
                 quickMakerOptions={quickMakerOptions}
                 onSelect={setSelectedId}
-                onAddMachine={() => setShowAddMachine(true)}
+                onAddMachine={isAdmin ? () => setShowAddMachine(true) : undefined}
                 query={searchQuery}
                 setQuery={setSearchQuery}
                 quickFilter={quickFilter}
@@ -1670,10 +1974,10 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
               <MachineDetail
                 machine={selected}
                 onBack={() => setSelectedId(null)}
-                onAddRecord={() => setShowAddRecord(true)}
-                onEditRecord={(r) => setEditingRecord(r)}
-                onDeleteRecord={handleDeleteRecord}
-                onEditMachine={() => setShowEditMachine(true)}
+                onAddRecord={canWrite ? () => setShowAddRecord(true) : undefined}
+                onEditRecord={canWrite ? (r) => setEditingRecord(r) : undefined}
+                onDeleteRecord={isAdmin ? handleDeleteRecord : undefined}
+                onEditMachine={isAdmin ? () => setShowEditMachine(true) : undefined}
               />
             ) : machines.length === 0 ? (
               <div className="empty-state">
@@ -1684,11 +1988,13 @@ export default function Ledger({ profile, onProfileChange, onSignOut }) {
             ) : visibleGroups.every((g) => g.list.length === 0) ? (
               <div className="empty-state">
                 <div className="seal-mark" style={{ margin: "0 auto", color: "var(--indigo-800)", borderColor: "var(--washi-line)" }}>
-                  {statusFilter ? TONES[statusFilter].kanji : "良"}
+                  {searchQuery.trim() ? "無" : statusFilter ? TONES[statusFilter].kanji : "良"}
                 </div>
-                <h3>{statusFilter ? `「${STATUS_LABELS[statusFilter]}」に該当する機械はありません` : "現在、点検が必要な機械はありません"}</h3>
+                <h3>{searchQuery.trim() ? `「${searchQuery.trim()}」に該当する機械はありません` : statusFilter ? `「${STATUS_LABELS[statusFilter]}」に該当する機械はありません` : "現在、点検が必要な機械はありません"}</h3>
                 <p>
-                  {statusFilter
+                  {searchQuery.trim()
+                    ? "管理番号・機種・メーカー・型式・車体番号・場所で探せます。検索欄を空にすると元の一覧に戻ります。"
+                    : statusFilter
                     ? "上のチップをもう一度押すと、要点検・点検間近の一覧に戻ります。"
                     : "要点検・点検間近の機械があれば、ここに表示されます。"}
                 </p>

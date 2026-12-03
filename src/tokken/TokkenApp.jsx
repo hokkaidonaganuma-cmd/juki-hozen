@@ -109,13 +109,17 @@ async function syncLedgerInner(store, ledgerMachines, current) {
   return skipped;
 }
 
+// 次回の検査期限。記録表からの期限と保全台帳の「次回特定自主検査予定日」のうち、遅いほう（新しいほう）を使う
+// （どちらかだけ更新されても、一覧と台帳で期限が食い違わないように）
 function dueOf(machine, records) {
   const tpl = { cycleMonths: cycleOf(machine) };
   const last = records.find((r) => r.machine_id === machine.id && r.inspected_on);
-  if (last) return { last: last.inspected_on, due: last.next_due || addMonths(last.inspected_on, tpl?.cycleMonths || 12) };
-  if (machine.last_inspected_on) return { last: machine.last_inspected_on, due: addMonths(machine.last_inspected_on, tpl?.cycleMonths || 12) };
-  if (machine.next_legal_date) return { last: null, due: machine.next_legal_date };
-  return { last: null, due: null };
+  let lastOn = null;
+  let due = null;
+  if (last) { lastOn = last.inspected_on; due = last.next_due || addMonths(last.inspected_on, tpl?.cycleMonths || 12); }
+  else if (machine.last_inspected_on) { lastOn = machine.last_inspected_on; due = addMonths(machine.last_inspected_on, tpl?.cycleMonths || 12); }
+  if (machine.next_legal_date && (!due || machine.next_legal_date > due)) due = machine.next_legal_date;
+  return { last: lastOn, due };
 }
 
 function DueBadge({ due }) {
@@ -417,11 +421,13 @@ function RecordEditor({ initial, prev, onSave, onCancel, onPrint, onDelete }) {
       </div>
 
       <div className="tk-actions sticky">
-        {r.id && <DeleteButton onDelete={onDelete} />}
+        {r.id && onDelete && <DeleteButton onDelete={onDelete} />}
         <span className="tk-spacer" />
         <button className="tk-btn" onClick={onCancel}>戻る</button>
-        <button className="tk-btn" onClick={async () => onPrint(await onSave(r, true))}>保存して印刷</button>
-        <button className="tk-btn primary" onClick={() => onSave(r)}>保存</button>
+        {onSave ? <>
+          <button className="tk-btn" onClick={async () => onPrint(await onSave(r, true))}>保存して印刷</button>
+          <button className="tk-btn primary" onClick={() => onSave(r)}>保存</button>
+        </> : <button className="tk-btn" onClick={() => onPrint(r)}>印刷</button>}
       </div>
     </div>
   );
@@ -468,21 +474,25 @@ function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, on
         onFormChange={setFormEdit}
         calib={settings.calib} onCalib={(c) => onSaveSettings({ ...settings, calib: c })} initialTab={initialTab} />
       <div className="tk-actions sticky no-print">
-        {r.id && <DeleteButton onDelete={onDelete} />}
+        {r.id && onDelete && <DeleteButton onDelete={onDelete} />}
         {formEdit && <button className="tk-btn small primary" onClick={() => { onSaveSettings({ ...settings, formOverrides: { ...settings.formOverrides, [r.form_id]: formEdit } }); setFormEdit(null); }}>位置合わせを保存</button>}
         {settings.formOverrides?.[r.form_id] && !formEdit && (
           <button className="tk-btn small" onClick={() => { const o = { ...settings.formOverrides }; delete o[r.form_id]; onSaveSettings({ ...settings, formOverrides: o }); }}>位置合わせを初期値に戻す</button>
         )}
         <span className="tk-spacer" />
         <button className="tk-btn" onClick={onCancel}>戻る</button>
-        <button className="tk-btn primary" onClick={() => save(false)}>保存</button>
+        {onSave && <button className="tk-btn primary" onClick={() => save(false)}>保存</button>}
       </div>
     </div>
   );
 }
 
 // ---------- メイン ----------
-export default function TokkenApp({ store, canPrint = true, ledgerMachines = null }) {
+// role：admin（管理者）／editor（記入者）／viewer（閲覧のみ）
+// onInspected(台帳の機械ID, 次回期限, 稼働時間)：記録を保存したら保全台帳の側もそろえる
+export default function TokkenApp({ store, canPrint = true, ledgerMachines = null, role = 'admin', onInspected }) {
+  const isAdmin = role === 'admin';
+  const canWrite = role !== 'viewer';
   const [machines, setMachines] = useState([]);
   const [records, setRecords] = useState([]);
   const [settings, setSettings] = useState({});
@@ -498,7 +508,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
         await store.saveSettings({ owner_name: '株式会社Assist', kind: '事業内検査', inspector_name: '', inspector_qual: '' });
       }
       let m = await store.listMachines();
-      if (ledgerMachines) {
+      if (ledgerMachines && canWrite) {
         const sk = await syncLedger(store, ledgerMachines, m);
         setSkipped(sk);
         m = await store.listMachines();
@@ -506,10 +516,21 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
       const [r, s] = await Promise.all([store.listRecords(), store.getSettings()]);
       setMachines(m); setRecords(r); setSettings(s);
     } catch (e) { setErr(e.message || String(e)); }
-  }, [store, ledgerMachines]);
+  }, [store, ledgerMachines, canWrite]);
   useEffect(() => { reload(); }, [reload]);
 
   const wrap = (fn) => async (...a) => { try { const out = await fn(...a); await reload(); return out; } catch (e) { setErr(e.message || String(e)); } };
+
+  // 記録を保存。保全台帳の機械なら、台帳の次回特定自主検査日・稼働時間もそろえる
+  const saveRecord = wrap(async (rec, stay) => {
+    const saved = await store.saveRecord(rec);
+    const m = machines.find((x) => x.id === saved.machine_id);
+    if (m?.ledger_machine_id && onInspected) {
+      try { await onInspected(m.ledger_machine_id, saved.next_due, saved.hour_meter); } catch (e) { setErr(`記録は保存しましたが、台帳の期限を更新できませんでした：${e.message || e}`); }
+    }
+    if (!stay) setView({ name: 'list' });
+    return saved;
+  });
 
   const newRecord = (machine) => {
     const tpl = { cycleMonths: cycleOf(machine) };
@@ -566,7 +587,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
       <header className="tk-header no-print">
         <button className="tk-title" onClick={() => setView({ name: 'list' })}>特定自主検査 記録表</button>
         <span className="tk-spacer" />
-        <button className="tk-btn small" onClick={() => setView({ name: 'settings' })}>既定値</button>
+        {isAdmin && <button className="tk-btn small" onClick={() => setView({ name: 'settings' })}>既定値</button>}
       </header>
       {err && <div className="tk-error" onClick={() => setErr('')}>エラー：{err}（タップで閉じる）</div>}
 
@@ -574,7 +595,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
         <main>
           <div className="tk-flex">
             <input className="tk-search" placeholder="管理番号・型式で検索" value={q} onChange={(e) => setQ(e.target.value)} />
-            <button className="tk-btn primary" onClick={() => setView({ name: 'machine' })}>＋ 機械を登録</button>
+            {isAdmin && <button className="tk-btn primary" onClick={() => setView({ name: 'machine' })}>＋ 機械を登録</button>}
           </div>
           {ledgerMachines && <p className="tk-muted small">保全台帳の機械を自動で取り込んでいます（機種名から記録表の用紙を判定）。用紙や装備されていない項目は、機械名をタップして直せます。</p>}
           {sorted.length === 0 && <p className="tk-muted">機械が登録されていません。</p>}
@@ -591,13 +612,13 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
               const n = records.filter((r) => r.machine_id === m.id).length;
               return (
                 <li key={m.id} className="tk-item">
-                  <div className="tk-item-main" onClick={() => setView({ name: 'machine', machine: m })}>
+                  <div className="tk-item-main" onClick={() => isAdmin && setView({ name: 'machine', machine: m })}>
                     <div className="tk-item-top"><b>{m.name}</b><DueBadge due={due} /></div>
                     <div>{tpl?.short}　{m.maker} {m.model}{m.form_id && <span className="tk-badge" style={{ marginLeft: 8 }}>建荷協用紙 {m.form_id}</span>}</div>
                     <div className="tk-muted">前回 {jp(last)}／記録 {n}件</div>
                   </div>
                   <div className="tk-item-btns">
-                    <button className="tk-btn primary" onClick={() => setView({ name: 'edit', record: newRecord(m) })}>検査を記入</button>
+                    {canWrite && <button className="tk-btn primary" onClick={() => setView({ name: 'edit', record: newRecord(m) })}>検査を記入</button>}
                     <button className="tk-btn" disabled={!n} onClick={() => setView({ name: 'records', machine: m })}>記録一覧</button>
                   </div>
                 </li>
@@ -631,7 +652,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
                   <div className="tk-muted">検査者 {r.inspector_name || '―'}／次回 {jp(r.next_due)}</div>
                 </div>
                 <div className="tk-item-btns">
-                  <button className="tk-btn" onClick={() => setView({ name: 'edit', record: r })}>編集</button>
+                  <button className="tk-btn" onClick={() => setView({ name: 'edit', record: r })}>{canWrite ? '編集' : '表示'}</button>
                   <button className="tk-btn primary" onClick={() => setView(r.form_id ? { name: 'edit', record: r, tab: 'print' } : { name: 'print', record: r, back: { name: 'records', machine: view.machine } })}>印刷</button>
                 </div>
               </li>
@@ -645,19 +666,19 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
         <OverlayRecord key={view.record.id || 'new'} initial={view.record} settings={settings} canPrint={canPrint} initialTab={view.tab || 'entry'}
           aiNotes={machines.find((x) => x.id === view.record.machine_id)?.spec?.__ai}
           machine={machines.find((x) => x.id === view.record.machine_id)} getToken={() => store.getAccessToken?.()}
-          onSaveSettings={wrap(async (s2) => { await store.saveSettings(s2); })}
+          onSaveSettings={isAdmin ? wrap(async (s2) => { await store.saveSettings(s2); }) : async () => setErr('位置合わせの保存は管理者だけができます。')}
           onCancel={() => setView({ name: 'list' })}
-          onDelete={wrap(async () => { await store.deleteRecord(view.record.id); setView({ name: 'list' }); })}
-          onSave={wrap(async (rec, stay) => { const saved = await store.saveRecord(rec); if (!stay) setView({ name: 'list' }); return saved; })} />
+          onDelete={isAdmin ? wrap(async () => { await store.deleteRecord(view.record.id); setView({ name: 'list' }); }) : undefined}
+          onSave={canWrite ? saveRecord : undefined} />
       )}
 
       {view.name === 'edit' && !view.record.form_id && (
         <RecordEditor key={view.record.id || 'new'} initial={view.record}
           prev={records.find((r) => r.machine_id === view.record.machine_id && r.id !== view.record.id)}
           onCancel={() => setView({ name: 'list' })}
-          onDelete={wrap(async () => { await store.deleteRecord(view.record.id); setView({ name: 'list' }); })}
+          onDelete={isAdmin ? wrap(async () => { await store.deleteRecord(view.record.id); setView({ name: 'list' }); }) : undefined}
           onPrint={(saved) => saved && setView({ name: 'print', record: saved, back: { name: 'edit', record: saved } })}
-          onSave={wrap(async (rec, stay) => { const saved = await store.saveRecord(rec); if (!stay) setView({ name: 'list' }); return saved; })} />
+          onSave={canWrite ? saveRecord : undefined} />
       )}
     </div>
   );
