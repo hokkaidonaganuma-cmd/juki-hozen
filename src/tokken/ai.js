@@ -45,7 +45,11 @@ async function postHelp(payload, { machine, form, token, signal }) {
   }
   const out = await res.json().catch(() => ({}));
   if (res.status === 404 && !out.error) throw new Error('AIにつながりませんでした。公開版（Vercel）で試してください（手元の npm run dev では動きません）。');
-  if (!res.ok) throw new Error(out.error || `AIの案内を取得できませんでした（${res.status}）`);
+  if (!res.ok) {
+    const err = new Error(out.error || `AIの案内を取得できませんでした（${res.status}）`);
+    err.status = res.status;
+    throw err;
+  }
   return out;
 }
 
@@ -55,8 +59,8 @@ export async function aiFieldHelp({ field, question, ...ctx }) {
   return out.text || '';
 }
 
-// 表題部の欄の案内をまとめて用意する。{ 欄名: 案内 } を返す
-export async function aiFieldHelpBatch({ fields, ...ctx }) {
-  const out = await postHelp({ mode: 'help_batch', fields }, ctx);
+// 表題部の欄（kind: 'header'）・同じ区分の検査項目（kind: 'rows'）の案内をまとめて用意する。{ 欄名: 案内 } を返す
+export async function aiFieldHelpBatch({ fields, kind = 'header', ...ctx }) {
+  const out = await postHelp({ mode: 'help_batch', kind, fields }, ctx);
   return Object.fromEntries((out.items || []).filter((x) => x.label && x.text).map((x) => [x.label, x.text]));
 }

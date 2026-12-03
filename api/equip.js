@@ -87,13 +87,30 @@ ${question ? `\n記入者からの質問：${question}\n` : ''}
 
 const HELP_SCHEMA = { type: 'OBJECT', properties: { text: { type: 'STRING' } }, required: ['text'] };
 
-// 記入ガイド（まとめて）：表題部の欄の案内を1回の問い合わせで用意する
-function buildHelpBatchPrompt({ maker, model, kishu, formName, fields = [] }) {
+// 記入ガイド（まとめて）：表題部の欄、または同じ区分の検査項目の案内を1回の問い合わせで用意する
+function buildHelpBatchPrompt({ maker, model, kishu, formName, fields = [], kind }) {
+  const machine = `機械：メーカー「${maker || '不明'}」 型式「${model || '不明'}」 機種「${kishu || '不明'}」`;
+  if (kind === 'rows') {
+    const list = fields.map((f) => `- ${f.label}（検査内容：${f.items || '―'}）`).join('\n');
+    return `あなたは建設機械の特定自主検査に詳しい整備士です。特定自主検査記録表「${formName}」の検査項目を記入する人のために、
+次の機械について、各検査箇所で何を見て良否を判断するかの案内を用意してください。
+
+${machine}
+
+検査箇所の一覧：
+${list}
+
+ルール：
+- 各検査箇所ごとに、点検のポイントと良否の目安（基準値・限度があれば数値と単位）を日本語60字以内で書く。
+- この型式に装備されていない可能性が高い箇所は「この型式は装備なしの可能性。実機で確認し、なければ―（対象外）」と書く。
+- 確かでない数値は「取扱説明書で確認」と書き、推測で断定しない。
+- label は一覧の名前（「（検査内容：…）」より前）をそのまま使う。`;
+  }
   const list = fields.map((f) => `- ${f.label}${f.value ? `（いま「${f.value}」）` : ''}`).join('\n');
   return `あなたは建設機械の特定自主検査に詳しい整備士です。特定自主検査記録表「${formName}」の表題部を記入する人のために、
 次の機械について、各欄に何を書くかの案内を用意してください。
 
-機械：メーカー「${maker || '不明'}」 型式「${model || '不明'}」 機種「${kishu || '不明'}」
+${machine}
 
 欄の一覧：
 ${list}
@@ -141,7 +158,7 @@ export default async function handler(req, res) {
   if (help) {
     if (!body.field?.label && !body.question) return res.status(400).json({ error: '欄の名前が必要です。' });
   } else if (batch) {
-    if (!Array.isArray(body.fields) || !body.fields.length) return res.status(400).json({ error: '欄の一覧が必要です。' });
+    if (!Array.isArray(body.fields) || !body.fields.length || body.fields.length > 80) return res.status(400).json({ error: '欄の一覧が必要です。' });
   } else if (!body.model || !Array.isArray(body.rows)) {
     return res.status(400).json({ error: '型式と検査項目が必要です。' });
   }

@@ -3,16 +3,17 @@ import { aiFieldHelp, aiFieldHelpBatch } from './ai.js';
 import { baseGuide } from './fieldGuide.js';
 
 // 記入ガイド：記録表の入力中、カーソルを合わせた欄の書き方を右側（狭い画面では右下）に表示する。
-// ・基本の説明（fieldGuide.js）はAIを待たずにすぐ出す
-// ・その型式向けの案内はAIが下に追加する。表題部は記録表を開いたときに1回でまとめて用意しておく
-// ・AIの案内は端末に覚えておき、同じ欄では聞き直さない（料金と待ち時間を抑えるため）
+// ・基本の説明（fieldGuide.js）はカーソルを合わせるとすぐ出す（AIは使わない）
+// ・AIへの問い合わせは「AIに聞く」ボタンを押したときだけ（無料枠を使い切らないため）。
+//   1回の問い合わせで「まとめて」用意し、回数を抑える
+//     表題部 … 表題部の欄すべて
+//     検査項目 … 同じ区分（エンジン・走行装置など）の行すべて
+// ・AIの案内は端末に覚えておき、一度聞いた欄はボタンなしで表示する
 
-const CACHE_KEY = 'tk-ai-help-v1';
-const ON_KEY = 'tk-ai-guide-on';
-const CACHE_MAX = 300;
-const DELAY_MS = 400; // カーソルが止まってから聞くまでの待ち時間
-const PREFETCH_DELAY_MS = 600; // 記録表を開いてから表題部をまとめて聞くまでの待ち時間
+const CACHE_KEY = 'tk-ai-help-v2';
+const CACHE_MAX = 600;
 const WIDE_MIN = 230; // 右の空きがこれ以上なら横に置く
+const COOL_MSG = 'AIの無料枠の回数上限に達しました。1分ほど待ってからもう一度押してください。';
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
@@ -51,21 +52,30 @@ function headerFields(root) {
     .filter((f) => f.label && !seen.has(f.label) && seen.add(f.label));
 }
 
+// 同じ区分の検査項目の行
+function sectionRows(root, section) {
+  const seen = new Set();
+  return [...root.querySelectorAll('[data-ai-row]')]
+    .filter((r) => (r.dataset.aiSection || '') === section)
+    .map((r) => ({ label: r.dataset.aiRow, items: r.dataset.aiItems || '' }))
+    .filter((f) => f.label && !seen.has(f.label) && seen.add(f.label));
+}
+
+const groupOf = (f) => (f.items !== undefined && f.items !== '' ? `sec:${f.section || ''}` : 'head');
+
 export default function AiGuide({ rootRef, machine, form, getToken }) {
-  const [on, setOn] = useState(() => store.get(ON_KEY, '1') === '1');
   const [open, setOpen] = useState(false); // 狭い画面で開いているか
   const [field, setField] = useState(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(null); // { text, soft }
   const [question, setQuestion] = useState('');
   const [place, setPlace] = useState({ wide: false, left: 0, width: 0 });
   const cache = useRef(loadCache());
-  const timer = useRef(0);
   const ctrl = useRef(null);
   const fieldRef = useRef(null);
-  const batchRef = useRef(null); // まとめて用意している最中の Promise
-  const waitingRef = useRef(null); // まとめての結果を待っている欄
+  const pending = useRef({}); // まとめて問い合わせ中のもの（グループ名 → Promise）
+  const retryRef = useRef(null);
 
   // 広い画面では記録表を左に寄せて右にガイドの場所を作る（tokken.css の body.ai-guide-on）
   useEffect(() => {
@@ -89,60 +99,74 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
     return () => { window.removeEventListener('resize', measure); ro?.disconnect(); };
   }, [rootRef]);
 
-  const cacheKey = (f) => [form?.id, machine?.maker, machine?.model, f.label, f.item || ''].join('|');
+  // 検査項目は行ごと（レ・○を押した検査内容ごとではない）に覚える
+  const cacheKey = (f) => [form?.id, machine?.maker, machine?.model, f.label, f.items ? 'row' : ''].join('|');
   const ctx = async (signal) => ({ machine, form, token: await getToken?.(), signal });
+  const noteError = (e) => {
+    if (e?.status === 429) return { text: COOL_MSG, soft: true };
+    return { text: e?.message || String(e), soft: false };
+  };
 
-  const lastAsk = useRef(null);
+  // グループ（表題部／区分）の案内をまとめて用意する。問い合わせ中なら同じものを待つ
+  const fetchGroup = (group) => {
+    if (pending.current[group]) return pending.current[group];
+    const root = rootRef.current;
+    if (!root) return Promise.resolve();
+    const all = group === 'head' ? headerFields(root) : sectionRows(root, group.slice(4));
+    const fields = all.filter((f) => !cache.current[cacheKey(f)]);
+    if (!fields.length) return Promise.resolve();
+    const p = (async () => {
+      const map = await aiFieldHelpBatch({ fields, kind: group === 'head' ? 'header' : 'rows', ...(await ctx()) });
+      fields.forEach((f) => { if (map[f.label]) cache.current[cacheKey(f)] = map[f.label]; });
+      saveCache(cache.current);
+    })().finally(() => { delete pending.current[group]; });
+    pending.current[group] = p;
+    return p;
+  };
+
+  // 欄の案内を表示する（まとめての答えを使う。表題部で漏れた欄だけ個別に聞く）
+  const show = async (f) => {
+    const key = cacheKey(f);
+    const hit = cache.current[key];
+    if (hit) { setText(hit); return; }
+    retryRef.current = () => show(f);
+    setBusy(true);
+    setError(null);
+    try {
+      await fetchGroup(groupOf(f));
+      let out = cache.current[key];
+      if (!out && groupOf(f) === 'head') {
+        out = await aiFieldHelp({ field: f, ...(await ctx()) });
+        if (out) { cache.current[key] = out; saveCache(cache.current); }
+      }
+      if (fieldRef.current === f) setText(out || '');
+    } catch (e) {
+      const err = noteError(e);
+      if (fieldRef.current === f) setError(err);
+    } finally {
+      if (fieldRef.current === f) setBusy(false);
+    }
+  };
+
+  // 質問欄から聞く（1回ずつの問い合わせ）
   const ask = async (f, q) => {
-    lastAsk.current = { f, q };
+    retryRef.current = () => ask(f, q);
     ctrl.current?.abort();
     const c = new AbortController();
     ctrl.current = c;
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       const out = await aiFieldHelp({ field: f, question: q, ...(await ctx(c.signal)) });
-      if (c.signal.aborted) return;
-      setText(out);
-      if (!q) { cache.current[cacheKey(f)] = out; saveCache(cache.current); }
+      if (!c.signal.aborted) setText(out);
     } catch (e) {
-      if (e.name !== 'AbortError') setError(e.message || String(e));
+      if (e.name !== 'AbortError') setError(noteError(e));
     } finally {
       if (ctrl.current === c) setBusy(false);
     }
   };
 
   const visible = place.wide || open;
-
-  // 記録表を開いたら、表題部の欄の案内を1回の問い合わせでまとめて用意しておく
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root || !on || !visible) return undefined;
-    const c = new AbortController();
-    const t = setTimeout(async () => {
-      const fields = headerFields(root).filter((f) => !cache.current[cacheKey(f)]);
-      if (!fields.length) return;
-      const p = (async () => {
-        try {
-          const map = await aiFieldHelpBatch({ fields, ...(await ctx(c.signal)) });
-          fields.forEach((f) => { if (map[f.label]) cache.current[cacheKey(f)] = map[f.label]; });
-          saveCache(cache.current);
-        } catch { /* まとめて用意できなくても、欄ごとの問い合わせで補う */ }
-      })();
-      batchRef.current = p;
-      await p;
-      if (batchRef.current === p) batchRef.current = null;
-      // まとめての結果を待っていた欄があれば表示を更新（用意できなかった欄は個別に聞く）
-      const cur = fieldRef.current;
-      if (!c.signal.aborted && cur && waitingRef.current === cur) {
-        waitingRef.current = null;
-        const hit = cache.current[cacheKey(cur)];
-        if (hit) { setText(hit); setBusy(false); } else ask(cur);
-      }
-    }, PREFETCH_DELAY_MS);
-    return () => { clearTimeout(t); c.abort(); batchRef.current = null; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootRef, on, visible, form?.id, machine?.maker, machine?.model]);
 
   // カーソルの移動を見張る（狭い画面でガイドを閉じている間は見ない）
   useEffect(() => {
@@ -153,41 +177,27 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
       const f = describeField(e.target);
       if (!f) return;
       // ボタンはクリックとフォーカスの両方で呼ばれるので、同じ欄の続けての呼び出しは無視する
-      const key = cacheKey(f);
+      const key = `${cacheKey(f)}|${f.item || ''}`;
       if (e.type === 'click' && key === lastKey) return;
       lastKey = key;
       fieldRef.current = f;
       setField(f);
       setQuestion('');
-      setError('');
-      clearTimeout(timer.current);
-      ctrl.current?.abort();
-      lastAsk.current = null;
-      waitingRef.current = null;
+      setError(null);
       setBusy(false);
-      const hit = cache.current[key];
-      setText(hit || '');
-      if (hit || !on) return;
-      // 表題部はまとめて用意している最中ならそれを待つ（同じことを二重に聞かない）
-      if (!f.item && batchRef.current) { waitingRef.current = f; setBusy(true); return; }
-      timer.current = setTimeout(() => ask(f), DELAY_MS);
+      ctrl.current?.abort();
+      retryRef.current = null;
+      setText(cache.current[cacheKey(f)] || '');
     };
     // ボタン（検査内容のレ・○）は Safari ではクリックしてもフォーカスが来ないので click も見る
     const onClick = (e) => { if (e.target.closest('button[data-ai-item]')) onFocus({ type: 'click', target: e.target.closest('button') }); };
     root.addEventListener('focusin', onFocus);
     root.addEventListener('click', onClick);
-    return () => { root.removeEventListener('focusin', onFocus); root.removeEventListener('click', onClick); clearTimeout(timer.current); };
+    return () => { root.removeEventListener('focusin', onFocus); root.removeEventListener('click', onClick); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootRef, on, visible, form?.id, machine?.maker, machine?.model]);
+  }, [rootRef, visible, form?.id, machine?.maker, machine?.model]);
 
   useEffect(() => () => ctrl.current?.abort(), []);
-
-  const toggle = () => {
-    const next = !on;
-    setOn(next);
-    store.set(ON_KEY, next ? '1' : '0');
-    if (!next) { ctrl.current?.abort(); clearTimeout(timer.current); setBusy(false); }
-  };
 
   const submitQuestion = (e) => {
     e.preventDefault();
@@ -202,8 +212,6 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
       <div className="ai-guide-head">
         <b>記入ガイド</b>
         <span className="tk-spacer" />
-        <span className="tk-muted small">AI</span>
-        <button type="button" className={`ai-guide-switch ${on ? 'on' : ''}`} onClick={toggle} aria-pressed={on}>{on ? 'ON' : 'OFF'}</button>
         {!place.wide && <button type="button" className="ai-guide-close" onClick={() => setOpen(false)} aria-label="閉じる">×</button>}
       </div>
       {!field ? (
@@ -212,26 +220,26 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
         <>
           <p className="ai-guide-field">{field.label}{field.item ? `／${field.item}` : ''}</p>
           {base && <div className="ai-guide-text">{base}</div>}
-          {on && (busy || text || error) && (
-            <div className="ai-guide-ai">
+          <div className="ai-guide-ai">
               <p className="ai-guide-ai-label">AI（{machine?.model || 'この機械'}向け）</p>
-              {busy && <p className="tk-muted small">考え中…</p>}
-              {error && <p className="tk-warn">{error}</p>}
-              {error && !busy && lastAsk.current && (
-                <button type="button" className="tk-btn small" onClick={() => ask(lastAsk.current.f, lastAsk.current.q)}>もう一度</button>
+              {!busy && !text && !error && (
+                <button type="button" className="tk-btn small" onClick={() => show(field)}>
+                  {field.items ? `AIに聞く（「${field.section || 'この区分'}」の項目をまとめて）` : 'AIに聞く（表題部の欄をまとめて）'}
+                </button>
+              )}
+              {busy && <p className="tk-muted small">{field.items ? `「${field.section || 'この区分'}」の項目をまとめて準備中…` : '考え中…'}</p>}
+              {error && <p className={error.soft ? 'tk-muted small' : 'tk-warn'}>{error.text}</p>}
+              {error && !busy && retryRef.current && (
+                <button type="button" className="tk-btn small" onClick={() => retryRef.current?.()}>もう一度</button>
               )}
               {!busy && text && <div className="ai-guide-text">{text}</div>}
-            </div>
-          )}
-          {!on && !base && <p className="tk-muted small">AI が OFF のため、この欄の説明はありません。</p>}
+          </div>
         </>
       )}
-      {on && (
-        <form className="ai-guide-ask" onSubmit={submitQuestion}>
-          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={field ? 'この欄について AI に質問' : 'AI に質問'} />
-          <button type="submit" className="tk-btn small" disabled={busy || !question.trim()}>聞く</button>
-        </form>
-      )}
+      <form className="ai-guide-ask" onSubmit={submitQuestion}>
+        <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={field ? 'この欄について AI に質問' : 'AI に質問'} />
+        <button type="submit" className="tk-btn small" disabled={busy || !question.trim()}>聞く</button>
+      </form>
       <p className="ai-guide-foot">案内は目安です。数値は銘板・取扱説明書で確認してください。</p>
     </>
   );
