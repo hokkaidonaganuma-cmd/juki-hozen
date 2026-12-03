@@ -155,6 +155,10 @@
 .ai-guide-ai-label { margin: 0; font-size: 12px; font-weight: 700; color: var(--tk-muted); }
 .ai-guide-ask { display: flex; gap: 6px; }
 .tk-app .ai-guide-ask input { font-size: 13px; padding: 6px 8px; }
+.ai-guide-web { display: grid; gap: 4px; justify-items: start; padding-bottom: 8px; border-bottom: 1px dashed var(--tk-line); }
+.ai-guide-web label { display: flex; align-items: center; gap: 4px; white-space: nowrap; margin: 0; }
+.ai-guide-web label input { width: auto; margin: 0; flex: none; }
+.ai-guide-web-text { width: 100%; font-size: 12px; }
 .ai-guide-foot { margin: 0; font-size: 11px; color: var(--tk-muted); }
 .ai-guide-fab { position: fixed; right: 16px; bottom: 84px; z-index: 20; width: 48px; height: 48px; border-radius: 50%;
   border: none; background: var(--tk-accent); color: var(--tk-accent-ink); font: inherit; font-weight: 700; cursor: pointer;

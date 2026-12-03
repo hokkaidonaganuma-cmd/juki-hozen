@@ -61,6 +61,33 @@ function sectionRows(root, section) {
     .filter((f) => f.label && !seen.has(f.label) && seen.add(f.label));
 }
 
+// ブラウザの Gemini に貼り付ける質問文（型式＋検査項目の一覧）を作る
+function buildWebPrompt(root, machine, form, onlyBlank) {
+  const all = [...root.querySelectorAll('[data-ai-row]')];
+  const blank = all.filter((r) => !['ok', 'ng', 'na'].some((c) => r.classList.contains(c)));
+  const rows = onlyBlank && blank.length ? blank : all;
+  let sec = null;
+  const lines = [];
+  rows.forEach((r) => {
+    const s = r.dataset.aiSection || '';
+    if (s !== sec) { sec = s; lines.push('', `【${s || 'その他'}】`); }
+    lines.push(`${r.dataset.aiRow}：${r.dataset.aiItems || '―'}`);
+  });
+  const m = [machine?.maker && `メーカー「${machine.maker}」`, `型式「${machine?.model || '不明'}」`, machine?.kishu && `機種「${machine.kishu}」`].filter(Boolean).join(' ');
+  return {
+    count: rows.length,
+    text: `建設機械の特定自主検査${form?.name ? `（${form.name}）` : ''}の記録表を記入します。
+機械：${m}
+
+次の検査項目について、この型式での
+・具体的な点検方法（どこを・どうやって見るか）
+・良否の判定基準（基準値・使用限度があれば数値と単位）
+・この型式に装備されていない項目（記録表で「―（対象外）」にしてよいもの）
+を、区分ごとに表で詳しく教えてください。確かでない数値は推測せず「取扱説明書で確認」と書いてください。
+${lines.join('\n')}`,
+  };
+}
+
 const groupOf = (f) => (f.items !== undefined && f.items !== '' ? `sec:${f.section || ''}` : 'head');
 
 export default function AiGuide({ rootRef, machine, form, getToken }) {
@@ -71,6 +98,8 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
   const [error, setError] = useState(null); // { text, soft }
   const [question, setQuestion] = useState('');
   const [place, setPlace] = useState({ wide: false, left: 0, width: 0 });
+  const [onlyBlank, setOnlyBlank] = useState(true);
+  const [web, setWeb] = useState(null); // { count, text, copied }
   const cache = useRef(loadCache());
   const ctrl = useRef(null);
   const fieldRef = useRef(null);
@@ -199,6 +228,18 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
 
   useEffect(() => () => ctrl.current?.abort(), []);
 
+  // ブラウザの Gemini で調べる：質問文をコピーして Gemini を新しいタブで開く（APIの無料枠は使わない）
+  const openGemini = () => {
+    const root = rootRef.current;
+    if (!root) return;
+    const p = buildWebPrompt(root, machine, form, onlyBlank);
+    window.open('https://gemini.google.com/app', '_blank', 'noopener');
+    setWeb({ ...p, copied: null });
+    navigator.clipboard?.writeText(p.text)
+      .then(() => setWeb((w) => w && { ...w, copied: true }))
+      .catch(() => setWeb((w) => w && { ...w, copied: false }));
+  };
+
   const submitQuestion = (e) => {
     e.preventDefault();
     const q = question.trim();
@@ -213,6 +254,18 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
         <b>記入ガイド</b>
         <span className="tk-spacer" />
         {!place.wide && <button type="button" className="ai-guide-close" onClick={() => setOpen(false)} aria-label="閉じる">×</button>}
+      </div>
+      <div className="ai-guide-web">
+        <button type="button" className="tk-btn small primary" onClick={openGemini}>Geminiで検査項目をまとめて調べる</button>
+        <label className="tk-muted small"><input type="checkbox" checked={onlyBlank} onChange={(e) => setOnlyBlank(e.target.checked)} /> 未記入の項目だけ</label>
+        {web && (
+          <p className="tk-muted small">
+            {web.copied === false
+              ? 'コピーできませんでした。下の文を選んでコピーし、Geminiに貼り付けてください。'
+              : `${web.count}項目の質問文をコピーしました。開いたGeminiの入力欄に貼り付け（Ctrl+V／長押し→ペースト）て送信してください。`}
+          </p>
+        )}
+        {web?.copied === false && <textarea className="ai-guide-web-text" readOnly rows={5} value={web.text} onFocus={(e) => e.target.select()} />}
       </div>
       {!field ? (
         <p className="tk-muted small">入力欄や検査内容にカーソルを合わせると、書き方をここに表示します。</p>
