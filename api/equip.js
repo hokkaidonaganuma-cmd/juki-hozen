@@ -63,14 +63,38 @@ const SCHEMA = {
   required: ['not_equipped', 'notes'],
 };
 
-async function callGemini(apiKey, model, prompt) {
+// 記入ガイド：カーソルを合わせた欄について、何をどう書くかを短く案内する
+function buildHelpPrompt({ maker, model, kishu, formName, field = {}, question }) {
+  const f = [
+    `欄の名前：${field.label || '（不明）'}`,
+    field.section && `区分：${field.section}`,
+    field.items && `検査内容：${field.items}`,
+    field.item && `選んでいる検査内容：${field.item}`,
+    `いま入っている値：${field.value ? `「${field.value}」` : '空欄'}`,
+  ].filter(Boolean).join('\n');
+  return `あなたは建設機械の特定自主検査に詳しい整備士で、記録表の記入を横で手伝っています。
+特定自主検査記録表「${formName}」を記入中の人が、次の欄にカーソルを合わせました。
+
+機械：メーカー「${maker || '不明'}」 型式「${model || '不明'}」 機種「${kishu || '不明'}」
+${f}
+${question ? `\n記入者からの質問：${question}\n` : ''}
+ルール：
+- ${question ? '質問に答える。' : 'この欄に何を書くか（何を確かめるか）を、記入者がすぐ分かるように説明する。'}
+- この型式で分かることがあれば具体的な記入例や目安（数値・単位・書き方）を示す。確かでない数値は「カタログ・銘板で確認」と書き、推測で断定しない。
+- いま入っている値が明らかにおかしければ一言指摘する。
+- 日本語で、全体で150字以内。箇条書きは3つまで。前置きやあいさつは書かない。`;
+}
+
+const HELP_SCHEMA = { type: 'OBJECT', properties: { text: { type: 'STRING' } }, required: ['text'] };
+
+async function callGemini(apiKey, model, prompt, schema = SCHEMA) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   return fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: SCHEMA },
+      generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema },
     }),
   });
 }
@@ -89,13 +113,18 @@ export default async function handler(req, res) {
     const t = await testKey(apiKey);
     return t.ok ? res.status(200).json({ ok: true }) : res.status(400).json({ error: `キーが使えません：${t.error}` });
   }
-  if (!body.model || !Array.isArray(body.rows)) return res.status(400).json({ error: '型式と検査項目が必要です。' });
-  const prompt = buildPrompt(body);
+  const help = body.mode === 'help';
+  if (help) {
+    if (!body.field?.label && !body.question) return res.status(400).json({ error: '欄の名前が必要です。' });
+  } else if (!body.model || !Array.isArray(body.rows)) {
+    return res.status(400).json({ error: '型式と検査項目が必要です。' });
+  }
+  const prompt = help ? buildHelpPrompt(body) : buildPrompt(body);
 
   const models = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean);
   let last = '';
   for (const m of models) {
-    const r = await callGemini(apiKey, m, prompt);
+    const r = await callGemini(apiKey, m, prompt, help ? HELP_SCHEMA : SCHEMA);
     if (r.status === 404) { last = `${m} が見つかりません`; continue; }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) return res.status(502).json({ error: `Gemini エラー：${data.error?.message || r.status}` });

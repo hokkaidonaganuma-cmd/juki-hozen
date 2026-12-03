@@ -24,3 +24,28 @@ export async function aiEquip({ machine, form, token }) {
   out.not_equipped = (out.not_equipped || []).map((x) => ({ ...x, label: label[x.id] }));
   return out;
 }
+
+// 記入ガイド：カーソルを合わせた欄の書き方をAIに聞く（question があればその質問に答える）
+export async function aiFieldHelp({ machine, form, field, question, token, signal }) {
+  let res;
+  try {
+    res = await fetch('/api/equip', {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({
+        mode: 'help',
+        maker: machine?.maker || '', model: machine?.model || '', kishu: machine?.kishu || '',
+        formName: form ? `${form.name}（${form.id}）` : '特定自主検査記録表',
+        field, question: question || '',
+      }),
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new Error('AIにつながりませんでした。公開版（Vercel）で試してください（手元の npm run dev では動きません）。');
+  }
+  const out = await res.json().catch(() => ({}));
+  if (res.status === 404 && !out.error) throw new Error('AIにつながりませんでした。公開版（Vercel）で試してください（手元の npm run dev では動きません）。');
+  if (!res.ok) throw new Error(out.error || `AIの案内を取得できませんでした（${res.status}）`);
+  return out.text || '';
+}

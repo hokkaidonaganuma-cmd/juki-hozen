@@ -120,7 +120,8 @@ function Entry({ form, values, onChange, dateText, aiNotes }) {
           }
           const note = aiNotes?.notes?.[r.id];
           return [head,
-            <div key={r.id} className={`ov-row ${res}`}>
+            <div key={r.id} className={`ov-row ${res}`} data-ai-row={`No.${r.no} ${r.place?.label || ''}`} data-ai-section={r.section || ''}
+              data-ai-items={(r.contents || []).map((c) => c.label).join('、')}>
               {note && <div className="ov-ai-note">注意：{note}</div>}
               <div className="ov-row-head">
                 <span className="ov-no">{r.no}</span><b>{r.place?.label}</b>
@@ -131,7 +132,7 @@ function Entry({ form, values, onChange, dateText, aiNotes }) {
                 {conts.map((c, i) => {
                   const st = rv.contents?.[i] || '';
                   return (
-                    <button key={i} className={`ov-chip ${st}`} disabled={rv.locked} onClick={() => setRow(r.id, { contents: { ...rv.contents, [i]: CYCLE[st] } })}>
+                    <button key={i} className={`ov-chip ${st}`} data-ai-item={c.label} disabled={rv.locked} onClick={() => setRow(r.id, { contents: { ...rv.contents, [i]: CYCLE[st] } })}>
                       <i>{STATE_LABEL[st]}</i>{c.label}
                     </button>
                   );
@@ -332,7 +333,7 @@ function PrintView({ form, values, calib, onCalib, canPrint, bgBase }) {
   );
 }
 
-export default function OverlayWorkspace({ aiNotes, form, onFormChange, values, onValuesChange, calib, onCalib, canPrint = true, initialTab = 'entry', dateText = '', bgBase = 'forms/' }) {
+export default function OverlayWorkspace({ aiNotes, guide, form, onFormChange, values, onValuesChange, calib, onCalib, canPrint = true, initialTab = 'entry', dateText = '', bgBase = 'forms/' }) {
   const [tab, setTab] = useState(initialTab);
   const tabs = useMemo(() => [['entry', '記入'], ['print', '印刷'], ['edit', '位置合わせ']], []);
   return (
@@ -341,6 +342,7 @@ export default function OverlayWorkspace({ aiNotes, form, onFormChange, values, 
         {tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={`ov-tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}
       </div>
       {tab === 'entry' && <Entry form={form} values={values} onChange={onValuesChange} dateText={dateText} aiNotes={aiNotes} />}
+      {tab === 'entry' && guide}
       {tab === 'edit' && <Editor form={form} onChange={onFormChange} values={values} bgBase={bgBase} />}
       {tab === 'print' && <PrintView form={form} values={values} calib={calib} onCalib={onCalib} canPrint={canPrint} bgBase={bgBase} />}
     </div>

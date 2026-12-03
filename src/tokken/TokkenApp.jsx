@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { TEMPLATES, getTemplate, flattenRows, MARKS, NG_MARKS } from './templates.js';
 import PrintSheet from './PrintSheet.jsx';
 import { aiEquip } from './ai.js';
+import AiGuide from './AiGuide.jsx';
 import OverlayWorkspace from './overlay/OverlayWorkspace.jsx';
 import { autoHeader, emptyValues, rowResultF, lockedRows, formatPerf } from './overlay/formModel.js';
 import KENNI from './overlay/forms/kenni.json';
@@ -427,8 +428,9 @@ function RecordEditor({ initial, prev, onSave, onCancel, onPrint, onDelete }) {
 }
 
 // ---------- 建荷協用紙（重ね印刷）の記録 ----------
-function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, onDelete, initialTab, canPrint, aiNotes }) {
+function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, onDelete, initialTab, canPrint, aiNotes, machine, getToken }) {
   const [r, setR] = useState(initial);
+  const rootRef = useRef(null);
   const [formEdit, setFormEdit] = useState(null);
   const base = kenniForm(r.form_id);
   const form = formEdit || withBase(settings.formOverrides?.[r.form_id], base);
@@ -451,8 +453,8 @@ function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, on
   const save = (stay) => onSave({ ...r, judgment: judge() }, stay);
   const dateText = (r.inspected_on || '').replaceAll('-', '/');
   return (
-    <div className="tk-editor">
-      <div className="tk-card no-print">
+    <div className="tk-editor" ref={rootRef}>
+      <div className="tk-card no-print tk-editor-head">
         <h2>{r.machine_snapshot?.name} <small className="tk-muted">{base.name}（{base.id}）＋SR-ZC-03-A</small></h2>
         <div className="tk-grid">
           <label className="tk-field"><span>検査年月日</span><input type="date" value={r.inspected_on || ''} onChange={onDate} /></label>
@@ -461,6 +463,8 @@ function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, on
         </div>
       </div>
       <OverlayWorkspace form={form} values={values} onValuesChange={setValues} dateText={dateText} canPrint={canPrint} aiNotes={aiNotes}
+        guide={<AiGuide rootRef={rootRef} form={base} getToken={getToken}
+          machine={{ maker: machine?.maker || r.machine_snapshot?.maker, model: machine?.model || r.machine_snapshot?.model, kishu: machine?.kishu }} />}
         onFormChange={setFormEdit}
         calib={settings.calib} onCalib={(c) => onSaveSettings({ ...settings, calib: c })} initialTab={initialTab} />
       <div className="tk-actions sticky no-print">
@@ -640,6 +644,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
       {view.name === 'edit' && view.record.form_id && (
         <OverlayRecord key={view.record.id || 'new'} initial={view.record} settings={settings} canPrint={canPrint} initialTab={view.tab || 'entry'}
           aiNotes={machines.find((x) => x.id === view.record.machine_id)?.spec?.__ai}
+          machine={machines.find((x) => x.id === view.record.machine_id)} getToken={() => store.getAccessToken?.()}
           onSaveSettings={wrap(async (s2) => { await store.saveSettings(s2); })}
           onCancel={() => setView({ name: 'list' })}
           onDelete={wrap(async () => { await store.deleteRecord(view.record.id); setView({ name: 'list' }); })}
