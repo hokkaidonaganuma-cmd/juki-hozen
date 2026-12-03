@@ -25,8 +25,8 @@ export async function aiEquip({ machine, form, token }) {
   return out;
 }
 
-// 記入ガイド：カーソルを合わせた欄の書き方をAIに聞く（question があればその質問に答える）
-export async function aiFieldHelp({ machine, form, field, question, token, signal }) {
+// 記入ガイド用の問い合わせ（1欄・まとめての両方）
+async function postHelp(payload, { machine, form, token, signal }) {
   let res;
   try {
     res = await fetch('/api/equip', {
@@ -34,10 +34,9 @@ export async function aiFieldHelp({ machine, form, field, question, token, signa
       signal,
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify({
-        mode: 'help',
         maker: machine?.maker || '', model: machine?.model || '', kishu: machine?.kishu || '',
         formName: form ? `${form.name}（${form.id}）` : '特定自主検査記録表',
-        field, question: question || '',
+        ...payload,
       }),
     });
   } catch (e) {
@@ -47,5 +46,17 @@ export async function aiFieldHelp({ machine, form, field, question, token, signa
   const out = await res.json().catch(() => ({}));
   if (res.status === 404 && !out.error) throw new Error('AIにつながりませんでした。公開版（Vercel）で試してください（手元の npm run dev では動きません）。');
   if (!res.ok) throw new Error(out.error || `AIの案内を取得できませんでした（${res.status}）`);
+  return out;
+}
+
+// カーソルを合わせた欄の書き方をAIに聞く（question があればその質問に答える）
+export async function aiFieldHelp({ field, question, ...ctx }) {
+  const out = await postHelp({ mode: 'help', field, question: question || '' }, ctx);
   return out.text || '';
+}
+
+// 表題部の欄の案内をまとめて用意する。{ 欄名: 案内 } を返す
+export async function aiFieldHelpBatch({ fields, ...ctx }) {
+  const out = await postHelp({ mode: 'help_batch', fields }, ctx);
+  return Object.fromEntries((out.items || []).filter((x) => x.label && x.text).map((x) => [x.label, x.text]));
 }

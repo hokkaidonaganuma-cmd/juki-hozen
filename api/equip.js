@@ -87,15 +87,38 @@ ${question ? `\n記入者からの質問：${question}\n` : ''}
 
 const HELP_SCHEMA = { type: 'OBJECT', properties: { text: { type: 'STRING' } }, required: ['text'] };
 
+// 記入ガイド（まとめて）：表題部の欄の案内を1回の問い合わせで用意する
+function buildHelpBatchPrompt({ maker, model, kishu, formName, fields = [] }) {
+  const list = fields.map((f) => `- ${f.label}${f.value ? `（いま「${f.value}」）` : ''}`).join('\n');
+  return `あなたは建設機械の特定自主検査に詳しい整備士です。特定自主検査記録表「${formName}」の表題部を記入する人のために、
+次の機械について、各欄に何を書くかの案内を用意してください。
+
+機械：メーカー「${maker || '不明'}」 型式「${model || '不明'}」 機種「${kishu || '不明'}」
+
+欄の一覧：
+${list}
+
+ルール：
+- 各欄ごとに、この型式で分かる具体的な記入例・目安（数値・単位・書き方）を日本語60字以内で書く。
+- 確かでない数値は「銘板・カタログで確認」と書き、推測で断定しない。型式に関係のない欄（日付・住所・氏名など）は書き方だけ短く。
+- label は一覧の欄名をそのまま使う。`;
+}
+
+const HELP_BATCH_SCHEMA = {
+  type: 'OBJECT',
+  properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: { label: { type: 'STRING' }, text: { type: 'STRING' } }, required: ['label', 'text'] } } },
+  required: ['items'],
+};
+
 async function callGemini(apiKey, model, prompt, schema = SCHEMA) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const generationConfig = { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema };
+  // 2.5 系は「考える時間」を切ると速く返る（記入ガイドのような短い案内には不要）
+  if (/^gemini-2\.5-flash/.test(model) && schema !== SCHEMA) generationConfig.thinkingConfig = { thinkingBudget: 0 };
   return fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema },
-    }),
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig }),
   });
 }
 
@@ -114,20 +137,27 @@ export default async function handler(req, res) {
     return t.ok ? res.status(200).json({ ok: true }) : res.status(400).json({ error: `キーが使えません：${t.error}` });
   }
   const help = body.mode === 'help';
+  const batch = body.mode === 'help_batch';
   if (help) {
     if (!body.field?.label && !body.question) return res.status(400).json({ error: '欄の名前が必要です。' });
+  } else if (batch) {
+    if (!Array.isArray(body.fields) || !body.fields.length) return res.status(400).json({ error: '欄の一覧が必要です。' });
   } else if (!body.model || !Array.isArray(body.rows)) {
     return res.status(400).json({ error: '型式と検査項目が必要です。' });
   }
-  const prompt = help ? buildHelpPrompt(body) : buildPrompt(body);
+  const prompt = help ? buildHelpPrompt(body) : batch ? buildHelpBatchPrompt(body) : buildPrompt(body);
+  const schema = help ? HELP_SCHEMA : batch ? HELP_BATCH_SCHEMA : SCHEMA;
 
-  // 混み合い（503）・一時的な不調（500）・回数制限（429）のときは次のモデルで聞き直す
-  const models = [...new Set([process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean))];
+  // 混み合い（503）・一時的な不調（500）・回数制限（429）のときは次のモデルで聞き直す。
+  // 記入ガイドは速さ優先で軽いモデルから、装備判定は正確さ優先で上位モデルから試す。
+  const models = [...new Set((help || batch
+    ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash', process.env.GEMINI_MODEL, 'gemini-flash-latest']
+    : [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']).filter(Boolean))];
   let last = '';
   let busy = false;
   let limited = false;
   for (const m of models) {
-    const r = await callGemini(apiKey, m, prompt, help ? HELP_SCHEMA : SCHEMA);
+    const r = await callGemini(apiKey, m, prompt, schema);
     if (r.status === 404) { last = `${m} が見つかりません`; continue; }
     const data = await r.json().catch(() => ({}));
     if (r.status === 503 || r.status === 500) { busy = true; last = `${m} が混雑中`; await new Promise((ok) => setTimeout(ok, 300)); continue; }

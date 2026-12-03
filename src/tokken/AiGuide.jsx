@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { aiFieldHelp } from './ai.js';
+import { aiFieldHelp, aiFieldHelpBatch } from './ai.js';
+import { baseGuide } from './fieldGuide.js';
 
-// 記入ガイド：記録表の入力中、カーソルを合わせた欄の書き方をAIが右側（狭い画面では右下）に表示する。
-// 同じ欄の案内は端末に覚えておき、もう一度AIに聞かない（料金と待ち時間を抑えるため）。
+// 記入ガイド：記録表の入力中、カーソルを合わせた欄の書き方を右側（狭い画面では右下）に表示する。
+// ・基本の説明（fieldGuide.js）はAIを待たずにすぐ出す
+// ・その型式向けの案内はAIが下に追加する。表題部は記録表を開いたときに1回でまとめて用意しておく
+// ・AIの案内は端末に覚えておき、同じ欄では聞き直さない（料金と待ち時間を抑えるため）
 
 const CACHE_KEY = 'tk-ai-help-v1';
 const ON_KEY = 'tk-ai-guide-on';
-const CACHE_MAX = 200;
-const DELAY_MS = 800; // カーソルが止まってから聞くまでの待ち時間
+const CACHE_MAX = 300;
+const DELAY_MS = 400; // カーソルが止まってから聞くまでの待ち時間
+const PREFETCH_DELAY_MS = 600; // 記録表を開いてから表題部をまとめて聞くまでの待ち時間
 const WIDE_MIN = 230; // 右の空きがこれ以上なら横に置く
 
 const store = {
@@ -38,6 +42,15 @@ function describeField(el) {
   return { label: label.trim(), value: el.value || '' };
 }
 
+// 表題部など、まとめて用意する対象の欄（検査項目の行は除く）
+function headerFields(root) {
+  const seen = new Set();
+  return [...root.querySelectorAll('.ov-entry label.tk-field, .tk-editor-head label.tk-field')]
+    .filter((l) => !l.closest('[data-ai-row]'))
+    .map((l) => ({ label: (l.querySelector('span')?.textContent || '').trim(), value: l.querySelector('input, textarea, select')?.value || '' }))
+    .filter((f) => f.label && !seen.has(f.label) && seen.add(f.label));
+}
+
 export default function AiGuide({ rootRef, machine, form, getToken }) {
   const [on, setOn] = useState(() => store.get(ON_KEY, '1') === '1');
   const [open, setOpen] = useState(false); // 狭い画面で開いているか
@@ -50,6 +63,9 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
   const cache = useRef(loadCache());
   const timer = useRef(0);
   const ctrl = useRef(null);
+  const fieldRef = useRef(null);
+  const batchRef = useRef(null); // まとめて用意している最中の Promise
+  const waitingRef = useRef(null); // まとめての結果を待っている欄
 
   // 広い画面では記録表を左に寄せて右にガイドの場所を作る（tokken.css の body.ai-guide-on）
   useEffect(() => {
@@ -73,7 +89,8 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
     return () => { window.removeEventListener('resize', measure); ro?.disconnect(); };
   }, [rootRef]);
 
-  const cacheKey = (f) => [form?.id, machine?.maker, machine?.model, f.label, f.item].join('|');
+  const cacheKey = (f) => [form?.id, machine?.maker, machine?.model, f.label, f.item || ''].join('|');
+  const ctx = async (signal) => ({ machine, form, token: await getToken?.(), signal });
 
   const lastAsk = useRef(null);
   const ask = async (f, q) => {
@@ -84,7 +101,7 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
     setBusy(true);
     setError('');
     try {
-      const out = await aiFieldHelp({ machine, form, field: f, question: q, token: await getToken?.(), signal: c.signal });
+      const out = await aiFieldHelp({ field: f, question: q, ...(await ctx(c.signal)) });
       if (c.signal.aborted) return;
       setText(out);
       if (!q) { cache.current[cacheKey(f)] = out; saveCache(cache.current); }
@@ -95,11 +112,42 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
     }
   };
 
-  // カーソルの移動を見張る（狭い画面でガイドを閉じている間は聞かない）
   const visible = place.wide || open;
+
+  // 記録表を開いたら、表題部の欄の案内を1回の問い合わせでまとめて用意しておく
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !on || !visible) return undefined;
+    const c = new AbortController();
+    const t = setTimeout(async () => {
+      const fields = headerFields(root).filter((f) => !cache.current[cacheKey(f)]);
+      if (!fields.length) return;
+      const p = (async () => {
+        try {
+          const map = await aiFieldHelpBatch({ fields, ...(await ctx(c.signal)) });
+          fields.forEach((f) => { if (map[f.label]) cache.current[cacheKey(f)] = map[f.label]; });
+          saveCache(cache.current);
+        } catch { /* まとめて用意できなくても、欄ごとの問い合わせで補う */ }
+      })();
+      batchRef.current = p;
+      await p;
+      if (batchRef.current === p) batchRef.current = null;
+      // まとめての結果を待っていた欄があれば表示を更新（用意できなかった欄は個別に聞く）
+      const cur = fieldRef.current;
+      if (!c.signal.aborted && cur && waitingRef.current === cur) {
+        waitingRef.current = null;
+        const hit = cache.current[cacheKey(cur)];
+        if (hit) { setText(hit); setBusy(false); } else ask(cur);
+      }
+    }, PREFETCH_DELAY_MS);
+    return () => { clearTimeout(t); c.abort(); batchRef.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rootRef, on, visible, form?.id, machine?.maker, machine?.model]);
+
+  // カーソルの移動を見張る（狭い画面でガイドを閉じている間は見ない）
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !visible) return undefined;
     let lastKey = '';
     const onFocus = (e) => {
       const f = describeField(e.target);
@@ -108,13 +156,20 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
       const key = cacheKey(f);
       if (e.type === 'click' && key === lastKey) return;
       lastKey = key;
+      fieldRef.current = f;
       setField(f);
       setQuestion('');
       setError('');
       clearTimeout(timer.current);
+      ctrl.current?.abort();
+      lastAsk.current = null;
+      waitingRef.current = null;
+      setBusy(false);
       const hit = cache.current[key];
-      if (hit) { ctrl.current?.abort(); setBusy(false); setText(hit); return; }
-      setText('');
+      setText(hit || '');
+      if (hit || !on) return;
+      // 表題部はまとめて用意している最中ならそれを待つ（同じことを二重に聞かない）
+      if (!f.item && batchRef.current) { waitingRef.current = f; setBusy(true); return; }
       timer.current = setTimeout(() => ask(f), DELAY_MS);
     };
     // ボタン（検査内容のレ・○）は Safari ではクリックしてもフォーカスが来ないので click も見る
@@ -141,36 +196,43 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
     ask(field || { label: '記録表全体' }, q);
   };
 
+  const base = baseGuide(field);
   const body = (
     <>
       <div className="ai-guide-head">
-        <b>AI記入ガイド</b>
+        <b>記入ガイド</b>
         <span className="tk-spacer" />
+        <span className="tk-muted small">AI</span>
         <button type="button" className={`ai-guide-switch ${on ? 'on' : ''}`} onClick={toggle} aria-pressed={on}>{on ? 'ON' : 'OFF'}</button>
         {!place.wide && <button type="button" className="ai-guide-close" onClick={() => setOpen(false)} aria-label="閉じる">×</button>}
       </div>
-      {!on ? (
-        <p className="tk-muted small">OFF の間はAIに問い合わせません。</p>
-      ) : !field ? (
+      {!field ? (
         <p className="tk-muted small">入力欄や検査内容にカーソルを合わせると、書き方をここに表示します。</p>
       ) : (
         <>
           <p className="ai-guide-field">{field.label}{field.item ? `／${field.item}` : ''}</p>
-          {busy && <p className="tk-muted small">考え中…</p>}
-          {error && <p className="tk-warn">{error}</p>}
-          {error && !busy && lastAsk.current && (
-            <button type="button" className="tk-btn small" onClick={() => ask(lastAsk.current.f, lastAsk.current.q)}>もう一度</button>
+          {base && <div className="ai-guide-text">{base}</div>}
+          {on && (busy || text || error) && (
+            <div className="ai-guide-ai">
+              <p className="ai-guide-ai-label">AI（{machine?.model || 'この機械'}向け）</p>
+              {busy && <p className="tk-muted small">考え中…</p>}
+              {error && <p className="tk-warn">{error}</p>}
+              {error && !busy && lastAsk.current && (
+                <button type="button" className="tk-btn small" onClick={() => ask(lastAsk.current.f, lastAsk.current.q)}>もう一度</button>
+              )}
+              {!busy && text && <div className="ai-guide-text">{text}</div>}
+            </div>
           )}
-          {!busy && text && <div className="ai-guide-text">{text}</div>}
+          {!on && !base && <p className="tk-muted small">AI が OFF のため、この欄の説明はありません。</p>}
         </>
       )}
       {on && (
         <form className="ai-guide-ask" onSubmit={submitQuestion}>
-          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={field ? 'この欄について質問' : '質問を入力'} />
+          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={field ? 'この欄について AI に質問' : 'AI に質問'} />
           <button type="submit" className="tk-btn small" disabled={busy || !question.trim()}>聞く</button>
         </form>
       )}
-      <p className="ai-guide-foot">AIの案内は目安です。数値は銘板・取扱説明書で確認してください。</p>
+      <p className="ai-guide-foot">案内は目安です。数値は銘板・取扱説明書で確認してください。</p>
     </>
   );
 
@@ -179,5 +241,5 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
   }
   return open
     ? <aside className="ai-guide sheet no-print">{body}</aside>
-    : <button type="button" className="ai-guide-fab no-print" onClick={() => setOpen(true)}>AI</button>;
+    : <button type="button" className="ai-guide-fab no-print" onClick={() => setOpen(true)} aria-label="記入ガイドを開く">?</button>;
 }
