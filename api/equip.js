@@ -121,12 +121,17 @@ export default async function handler(req, res) {
   }
   const prompt = help ? buildHelpPrompt(body) : buildPrompt(body);
 
-  const models = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean);
+  // 混み合い（503）・一時的な不調（500）・回数制限（429）のときは次のモデルで聞き直す
+  const models = [...new Set([process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean))];
   let last = '';
+  let busy = false;
+  let limited = false;
   for (const m of models) {
     const r = await callGemini(apiKey, m, prompt, help ? HELP_SCHEMA : SCHEMA);
     if (r.status === 404) { last = `${m} が見つかりません`; continue; }
     const data = await r.json().catch(() => ({}));
+    if (r.status === 503 || r.status === 500) { busy = true; last = `${m} が混雑中`; await new Promise((ok) => setTimeout(ok, 300)); continue; }
+    if (r.status === 429) { limited = true; last = `${m} が回数制限中`; continue; }
     if (!r.ok) return res.status(502).json({ error: `Gemini エラー：${data.error?.message || r.status}` });
     const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') || '{}';
     try {
@@ -135,6 +140,12 @@ export default async function handler(req, res) {
     } catch {
       return res.status(502).json({ error: 'AIの返答を読み取れませんでした。もう一度押してください。' });
     }
+  }
+  if (limited && !busy) {
+    return res.status(429).json({ error: 'Gemini の利用回数の上限に達しました（無料枠の1分・1日あたりの上限など）。少し時間をおいてから「もう一度」を押してください。' });
+  }
+  if (busy || limited) {
+    return res.status(503).json({ error: 'AI（Gemini）が混み合っていて、いまは答えられません。Google 側の一時的な混雑なので、少し待ってから「もう一度」を押してください。' });
   }
   return res.status(502).json({ error: `使えるモデルがありません（${last}）。GEMINI_MODEL を設定してください。` });
 }

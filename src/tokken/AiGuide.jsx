@@ -75,7 +75,9 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
 
   const cacheKey = (f) => [form?.id, machine?.maker, machine?.model, f.label, f.item].join('|');
 
+  const lastAsk = useRef(null);
   const ask = async (f, q) => {
+    lastAsk.current = { f, q };
     ctrl.current?.abort();
     const c = new AbortController();
     ctrl.current = c;
@@ -156,6 +158,9 @@ export default function AiGuide({ rootRef, machine, form, getToken }) {
           <p className="ai-guide-field">{field.label}{field.item ? `／${field.item}` : ''}</p>
           {busy && <p className="tk-muted small">考え中…</p>}
           {error && <p className="tk-warn">{error}</p>}
+          {error && !busy && lastAsk.current && (
+            <button type="button" className="tk-btn small" onClick={() => ask(lastAsk.current.f, lastAsk.current.q)}>もう一度</button>
+          )}
           {!busy && text && <div className="ai-guide-text">{text}</div>}
         </>
       )}
