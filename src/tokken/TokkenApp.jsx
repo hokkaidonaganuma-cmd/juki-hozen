@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { TEMPLATES, getTemplate, flattenRows, MARKS, NG_MARKS } from './templates.js';
 import PrintSheet from './PrintSheet.jsx';
+import { aiEquip } from './ai.js';
 import OverlayWorkspace from './overlay/OverlayWorkspace.jsx';
 import { autoHeader, emptyValues, rowResultF, lockedRows, formatPerf } from './overlay/formModel.js';
 import KENNI from './overlay/forms/kenni.json';
@@ -43,13 +44,26 @@ function withBase(over, base) {
 const cycleOf = (m) => kenniForm(m.form_id)?.cycleMonths || getTemplate(m.template_id)?.cycleMonths || 12;
 
 // 保全台帳の機種名 → 記録表の機種・建荷協用紙（キーワードで判定）
+// 油圧ショベルの種類（記録表がそれぞれ違う）。先頭が初期値
+export const EXCAVATOR_VARIANTS = [
+  { id: 'ecc_c', label: 'クレーン機能付油圧ショベル（クローラ式）', template_id: 'excavator_crane', form_id: 'SR-ECC' },
+  { id: 'ecc_w', label: 'クレーン機能付油圧ショベル（ホイール式）', template_id: 'excavator_crane_wheel', form_id: '', need: '建荷協のクレーン機能付（ホイール式）の用紙' },
+  { id: 'eh_c', label: '油圧ショベル（クローラ式）', template_id: 'excavator_crawler', form_id: '', need: '建荷協の SR-EHC（油圧ショベル クローラ式）の用紙' },
+  { id: 'eh_w', label: '油圧ショベル（ホイール式）', template_id: 'excavator_wheel', form_id: 'SR-EHW' },
+];
+const EXC_TEMPLATES = EXCAVATOR_VARIANTS.map((v) => v.template_id);
+export const variantOf = (m) => EXCAVATOR_VARIANTS.find((v) => v.template_id === m?.template_id && (v.form_id || '') === (m?.form_id || ''))
+  || EXCAVATOR_VARIANTS.find((v) => v.id === m?.spec?.__variant);
+const applyVariant = (v) => ({ template_id: v.template_id, form_id: v.form_id });
+
 export function guessKind(kishu = '') {
   const k = kishu.replace(/\s/g, '');
   const has = (...w) => w.some((x) => k.includes(x));
-  if (has('クレーン機能', 'クレーン付', 'クレーン仕様')) return { template_id: 'excavator_crane', form_id: 'SR-ECC' };
+  const V = (id) => { const v = EXCAVATOR_VARIANTS.find((x) => x.id === id); return { ...applyVariant(v), spec: { __variant: id } }; };
+  if (has('クレーン機能', 'クレーン付', 'クレーン仕様')) return V(has('ホイール') ? 'ecc_w' : 'ecc_c');
   if (has('ホイールローダ', 'タイヤショベル', 'ホイールショベル', 'スキッドステア', 'トラクターショベル(ホイール', 'トラクター・ショベル(ホイール', 'ショベルローダ')) return { template_id: 'wheel_loader', form_id: 'SR-GL' };
-  if (has('ホイール') && has('ショベル', 'バックホ', 'ユンボ')) return { template_id: 'excavator_wheel', form_id: 'SR-EHW' };
-  if (has('油圧ショベル', 'バックホ', 'ユンボ', 'パワーショベル', 'ショベル')) return { template_id: 'excavator_crawler', form_id: '' };
+  if (has('ホイール') && has('ショベル', 'バックホ', 'ユンボ')) return V('eh_w');
+  if (has('油圧ショベル', 'バックホ', 'ユンボ', 'パワーショベル', 'ショベル')) return V('ecc_c'); // 初期値：クレーン機能付（クローラ式）
   if (has('ブルドーザ', 'ブル・ドーザ', 'ドーザ', 'クローラローダ', 'ドーザショベル')) return { template_id: 'bulldozer', form_id: 'SR-GB' };
   if (has('振動ローラ', 'コンバインドローラ', 'ハンドガイド')) return { template_id: 'vibratory_roller', form_id: 'SR-RV' };
   if (has('クローラダンプ', 'キャリア', '不整地')) return { template_id: 'carrier', form_id: 'SR-GR' };
@@ -78,13 +92,18 @@ async function syncLedgerInner(store, ledgerMachines, current) {
     };
     const cur = byLedger.get(lm.id);
     if (cur) {
+      // 種類を選んでいない油圧ショベル（以前の取り込み分）は初期値のクレーン機能付（クローラ式）へ
+      if (cur.template_id === 'excavator_crawler' && !cur.form_id && !cur.spec?.__variant) {
+        await store.saveMachine({ ...cur, ...base, ...applyVariant(EXCAVATOR_VARIANTS[0]), spec: { ...cur.spec, __variant: 'ecc_c' }, na_rows: [] });
+        continue;
+      }
       const changed = Object.entries(base).some(([k, v]) => String(cur[k] ?? '') !== String(v ?? ''));
       if (changed) await store.saveMachine({ ...cur, ...base });
       continue;
     }
     const kind = guessKind(lm.kishu);
     if (!kind) { skipped.push(lm); continue; }
-    await store.saveMachine({ ...base, ...kind, spec: {}, na_rows: [] });
+    await store.saveMachine({ ...base, spec: {}, ...kind, na_rows: [] });
   }
   return skipped;
 }
@@ -131,8 +150,63 @@ function NaRowsPicker({ formId, value, onChange }) {
   );
 }
 
-function MachineForm({ initial, onSave, onCancel, onDelete, machines = [] }) {
-  const [m, setM] = useState(initial || { template_id: TEMPLATES[0].id, name: '', spec: {} });
+function ExcavatorPicker({ m, setM }) {
+  const cur = variantOf(m);
+  return (
+    <div className="tk-field wide">
+      <span>油圧ショベルの種類（記録表が変わります）</span>
+      <div className="ex-variants">
+        {EXCAVATOR_VARIANTS.map((v) => (
+          <button key={v.id} type="button" className={`ex-variant ${cur?.id === v.id ? 'on' : ''}`}
+            onClick={() => setM({ ...m, ...applyVariant(v), spec: { ...m.spec, __variant: v.id }, na_rows: (m.form_id || '') === v.form_id ? m.na_rows : [] })}>
+            {v.label}<small>{v.form_id ? `建荷協 ${v.form_id}` : '自社様式'}</small>
+          </button>
+        ))}
+      </div>
+      {cur?.need && <small>この種類は{cur.need}の写真がまだないため、自社様式（白紙）で印刷します。用紙の写真を送ってもらえれば重ね印刷にできます。</small>}
+    </div>
+  );
+}
+
+function AiEquip({ m, setM, store }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const form = kenniForm(m.form_id);
+  const ai = m.spec?.__ai;
+  if (!form) return null;
+  const run = async () => {
+    setBusy(true); setErr('');
+    try {
+      const out = await aiEquip({ machine: m, form, token: await store.getAccessToken?.() });
+      const ids = new Set(form.pages.flatMap((p) => p.rows || []).map((r) => r.id));
+      const na = (out.not_equipped || []).filter((x) => ids.has(x.id));
+      setM({ ...m, na_rows: [...new Set([...(m.na_rows || []), ...na.map((x) => x.id)])],
+        spec: { ...m.spec, __ai: { notes: Object.fromEntries((out.notes || []).filter((x) => ids.has(x.id)).map((x) => [x.id, x.note])),
+          general: out.general || '', na: na, model: out.model, at: new Date().toISOString().slice(0, 10) } } });
+    } catch (e) { setErr(e.message || String(e)); }
+    setBusy(false);
+  };
+  return (
+    <div className="tk-card ai-box">
+      <div className="tk-flex">
+        <b>AI判定（Gemini）</b>
+        <button className="tk-btn small primary" disabled={busy || !m.model} onClick={run}>{busy ? '判定中…' : '型式から装備と注意点を判定'}</button>
+        {!m.model && <span className="tk-muted small">型式を入れると使えます</span>}
+      </div>
+      {err && <p className="tk-warn">{err}</p>}
+      {ai && (
+        <div className="tk-muted small">
+          <p>{ai.at} 判定済み。付いていないと判定した項目を下の「装備されていない項目」にチェックしました。AIの推定なので、実機と違う所は外してください。</p>
+          {ai.general && <p>全体の注意：{ai.general}</p>}
+          {ai.na?.length > 0 && <ul>{ai.na.map((x) => <li key={x.id}>{x.label || x.id}：{x.reason}</li>)}</ul>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MachineForm({ initial, onSave, onCancel, onDelete, machines = [], store }) {
+  const [m, setM] = useState(initial || { ...applyVariant(EXCAVATOR_VARIANTS[0]), name: '', spec: { __variant: 'ecc_c' } });
   const tpl = getTemplate(m.template_id);
   const set = (k) => (e) => setM({ ...m, [k]: e.target.value });
   const setSpec = (k) => (e) => setM({ ...m, spec: { ...m.spec, [k]: e.target.value } });
@@ -140,6 +214,7 @@ function MachineForm({ initial, onSave, onCancel, onDelete, machines = [] }) {
   return (
     <div className="tk-card">
       <h2>{initial?.id ? '機械を編集' : '機械を登録'}</h2>
+      {EXC_TEMPLATES.includes(m.template_id) && <ExcavatorPicker m={m} setM={setM} />}
       <label className="tk-field wide">
         <span>記録表の用紙</span>
         <select value={m.form_id || ''} onChange={(e) => {
@@ -183,6 +258,7 @@ function MachineForm({ initial, onSave, onCancel, onDelete, machines = [] }) {
           <label key={f} className="tk-field"><span>{f}{u && `（${u}）`}</span><input value={m.spec?.[f] || ''} onChange={setSpec(f)} /></label>
         ))}
       </div>
+      <AiEquip m={m} setM={setM} store={store} />
       {m.form_id && <NaRowsPicker formId={m.form_id} value={m.na_rows} onChange={(v) => setM({ ...m, na_rows: v })} />}
       {m.form_id && <p className="tk-muted">性能欄：{formatPerf(m, kenniForm(m.form_id)?.perf) || '（能力の欄に入力すると印字されます）'}</p>}
       <div className="tk-actions">
@@ -351,7 +427,7 @@ function RecordEditor({ initial, prev, onSave, onCancel, onPrint, onDelete }) {
 }
 
 // ---------- 建荷協用紙（重ね印刷）の記録 ----------
-function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, onDelete, initialTab, canPrint }) {
+function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, onDelete, initialTab, canPrint, aiNotes }) {
   const [r, setR] = useState(initial);
   const [formEdit, setFormEdit] = useState(null);
   const base = kenniForm(r.form_id);
@@ -384,7 +460,7 @@ function OverlayRecord({ initial, settings, onSaveSettings, onSave, onCancel, on
           <label className="tk-field"><span>稼働時間（h）</span><input inputMode="decimal" value={r.hour_meter || ''} onChange={onHours} /></label>
         </div>
       </div>
-      <OverlayWorkspace form={form} values={values} onValuesChange={setValues} dateText={dateText} canPrint={canPrint}
+      <OverlayWorkspace form={form} values={values} onValuesChange={setValues} dateText={dateText} canPrint={canPrint} aiNotes={aiNotes}
         onFormChange={setFormEdit}
         calib={settings.calib} onCalib={(c) => onSaveSettings({ ...settings, calib: c })} initialTab={initialTab} />
       <div className="tk-actions sticky no-print">
@@ -440,7 +516,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
       const form = withBase(settings.formOverrides?.[machine.form_id], kenniForm(machine.form_id));
       const header = autoHeader(machine, settings, { inspected_on: d, next_due, hour_meter: machine.hours ? String(machine.hours) : '' }, form);
       // 手で直した表題部（機械管理者など）は前回から引き継ぐ
-      ['manager', 'user_addr', 'site', 'crane_issuer', 'crane_no'].forEach((k) => { if (prev?.overlay?.header?.[k]) header[k] = prev.overlay.header[k]; });
+      ['manager', 'user_addr', 'site'].forEach((k) => { if (prev?.overlay?.header?.[k]) header[k] = prev.overlay.header[k]; });
       return {
         machine_id: machine.id, template_id: machine.template_id, form_id: machine.form_id,
         inspected_on: d, next_due, hour_meter: machine.hours ? String(machine.hours) : '', judgment: '', owner_name: settings.owner_name || '', kind: settings.kind || '事業内検査',
@@ -529,7 +605,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
       )}
 
       {view.name === 'machine' && (
-        <MachineForm initial={view.machine} machines={machines}
+        <MachineForm initial={view.machine} machines={machines} store={store}
           onCancel={() => setView({ name: 'list' })}
           onDelete={wrap(async () => { await store.deleteMachine(view.machine.id); setView({ name: 'list' }); })}
           onSave={wrap(async (m) => { await store.saveMachine(m); setView({ name: 'list' }); })} />
@@ -563,6 +639,7 @@ export default function TokkenApp({ store, canPrint = true, ledgerMachines = nul
 
       {view.name === 'edit' && view.record.form_id && (
         <OverlayRecord key={view.record.id || 'new'} initial={view.record} settings={settings} canPrint={canPrint} initialTab={view.tab || 'entry'}
+          aiNotes={machines.find((x) => x.id === view.record.machine_id)?.spec?.__ai}
           onSaveSettings={wrap(async (s2) => { await store.saveSettings(s2); })}
           onCancel={() => setView({ name: 'list' })}
           onDelete={wrap(async () => { await store.deleteRecord(view.record.id); setView({ name: 'list' }); })}

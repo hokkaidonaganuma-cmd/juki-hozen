@@ -281,6 +281,16 @@ TEMPLATES.push(
   },
 );
 
+// クレーン機能付油圧ショベル（ホイール式）：ホイール式の項目＋クレーン装置
+TEMPLATES.push({
+  ...TEMPLATES.find((t) => t.id === 'excavator_wheel'),
+  id: 'excavator_crane_wheel', name: 'クレーン機能付油圧ショベル（ホイール式）', short: 'クレーン機能付油圧ショベル（ホイール）',
+  basis: '特定自主検査基準 別表第3 3.2／移動式クレーン定期自主検査',
+  specFields: [['機体質量', 't'], ['バケット容量', 'm³'], ['つり上げ荷重', 't']],
+  sections: [...TEMPLATES.find((t) => t.id === 'excavator_wheel').sections.slice(0, -1),
+    TEMPLATES.find((t) => t.id === 'excavator_crane').sections.at(-2), TOTAL_TEST],
+});
+
 export const getTemplate = (id) => TEMPLATES.find((t) => t.id === id);
 
 // テンプレートを「行」に展開。key は記録データの保存キー（テンプレート改訂時も名称ベースで安定）

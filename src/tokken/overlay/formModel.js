@@ -56,7 +56,7 @@ export const emptyValues = () => ({ header: {}, rows: {}, boxes: {} });
 // 性能欄の書式（様式ごと）
 export function formatPerf(machine, rule) {
   const spec = machine?.spec || {};
-  if (!rule) return Object.entries(spec).filter(([, v]) => v).map(([k, v]) => `${k.replace(/（.*?）/, '')} ${v}`).join(' ');
+  if (!rule) return Object.entries(spec).filter(([k, v]) => v && !k.startsWith('__')).map(([k, v]) => `${k.replace(/（.*?）/, '')} ${v}`).join(' ');
   const raw = spec[rule.key]; const n = parseFloat(String(raw ?? '').replace(/[^0-9.]/g, ''));
   if (raw == null || raw === '' || Number.isNaN(n)) return '';
   if (rule.fmt === 'm3') return `${n.toFixed(1)}㎥`;

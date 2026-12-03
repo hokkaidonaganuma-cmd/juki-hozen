@@ -9,7 +9,7 @@ const STATE_LABEL = { ok: 'レ', ng: '○', na: '―', '': '' };
 // ---------------- 記入 ----------------
 const uniqBy = (arr, k) => { const seen = new Set(); return arr.filter((x) => (seen.has(x[k]) ? false : seen.add(x[k]))); };
 
-function Entry({ form, values, onChange, dateText }) {
+function Entry({ form, values, onChange, dateText, aiNotes }) {
   const v = values;
   const set = (patch) => onChange({ ...v, ...patch });
   const setRow = (id, patch) => set({ rows: { ...v.rows, [id]: { ...v.rows?.[id], ...patch } } });
@@ -98,6 +98,7 @@ function Entry({ form, values, onChange, dateText }) {
       </div>
       <p className="tk-muted">検査内容をタップ：レ（良）→ ○（不良）→ ―（対象外）→ 空欄。1つでも○があればその行は「不良」になります。行の右の「―」で1行まとめて、区分名の横の「区分を―」で区分まとめて対象外にできます（もう一度押すと元に戻ります）。</p>
 
+      {aiNotes?.general && <p className="ov-ai-note">AIからの注意（{aiNotes.at}）：{aiNotes.general}</p>}
       <section className="tk-card">
         {allRows.map((r) => {
           const rv = v.rows?.[r.id] || {};
@@ -117,8 +118,10 @@ function Entry({ form, values, onChange, dateText }) {
                 </div>
               </div>)];
           }
+          const note = aiNotes?.notes?.[r.id];
           return [head,
             <div key={r.id} className={`ov-row ${res}`}>
+              {note && <div className="ov-ai-note">注意：{note}</div>}
               <div className="ov-row-head">
                 <span className="ov-no">{r.no}</span><b>{r.place?.label}</b>
                 <span className={`ov-res ${res}`}>{rv.locked ? '装備なし（―）' : res === 'ok' ? '良' : res === 'ng' ? '不良' : res === 'na' ? '対象外' : ''}</span>
@@ -329,7 +332,7 @@ function PrintView({ form, values, calib, onCalib, canPrint, bgBase }) {
   );
 }
 
-export default function OverlayWorkspace({ form, onFormChange, values, onValuesChange, calib, onCalib, canPrint = true, initialTab = 'entry', dateText = '', bgBase = 'forms/' }) {
+export default function OverlayWorkspace({ aiNotes, form, onFormChange, values, onValuesChange, calib, onCalib, canPrint = true, initialTab = 'entry', dateText = '', bgBase = 'forms/' }) {
   const [tab, setTab] = useState(initialTab);
   const tabs = useMemo(() => [['entry', '記入'], ['print', '印刷'], ['edit', '位置合わせ']], []);
   return (
@@ -337,7 +340,7 @@ export default function OverlayWorkspace({ form, onFormChange, values, onValuesC
       <div className="ov-tabs no-print" role="tablist">
         {tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={`ov-tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}
       </div>
-      {tab === 'entry' && <Entry form={form} values={values} onChange={onValuesChange} dateText={dateText} />}
+      {tab === 'entry' && <Entry form={form} values={values} onChange={onValuesChange} dateText={dateText} aiNotes={aiNotes} />}
       {tab === 'edit' && <Editor form={form} onChange={onFormChange} values={values} bgBase={bgBase} />}
       {tab === 'print' && <PrintView form={form} values={values} calib={calib} onCalib={onCalib} canPrint={canPrint} bgBase={bgBase} />}
     </div>

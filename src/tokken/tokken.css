@@ -132,6 +132,12 @@
   .tk-toolbar .tk-btn { padding: 6px 9px; font-size: 13px; }
   .tk-progress { width: 100%; }
 }
+.ex-variants { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; margin: 4px 0; }
+.ex-variant { font: inherit; font-size: 14px; text-align: left; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--tk-line); background: var(--tk-card); color: var(--tk-ink); cursor: pointer; display: grid; gap: 2px; }
+.ex-variant small { color: var(--tk-muted); font-size: 12px; }
+.ex-variant.on { border-color: var(--tk-accent); box-shadow: 0 0 0 2px var(--tk-accent) inset; font-weight: 700; }
+.ai-box { margin: 10px 0; }
+.ai-box ul { margin: 4px 0; padding-left: 18px; }
 
 /* 保全台帳に組み込んだときの印刷：台帳のヘッダーや余白を消して用紙の左上に合わせる */
 .tokken-wrap .tk-app { border-radius: 14px; }

@@ -45,6 +45,7 @@ export function createSupabaseStore(supabase) {
   const must = ({ data, error }) => { if (error) throw error; return data; };
   return {
     kind: 'supabase',
+    async getAccessToken() { const { data } = await supabase.auth.getSession(); return data.session?.access_token; },
     async isFirstRun() { return false; },
     async listMachines() { return must(await supabase.from('tokken_machines').select('*').order('name')); },
     async saveMachine(m) {
