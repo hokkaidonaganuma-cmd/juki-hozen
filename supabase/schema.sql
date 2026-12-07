@@ -80,6 +80,8 @@ alter table machines add column if not exists chassis_no text not null default '
 alter table machines add column if not exists photo_url text;
 alter table machines add column if not exists next_legal_date date;
 alter table machines add column if not exists shaken_date date;
+alter table machines add column if not exists purchase_date date;
+alter table machines add column if not exists first_registration date;
 
 -- 既存の整備記録がある機械は、直近の記録の次回特定自主検査日を machines.next_legal_date に一度だけ引き継ぐ
 update machines m

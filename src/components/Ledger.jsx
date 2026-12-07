@@ -18,6 +18,7 @@ import {
   TONES,
   fmtDate,
   fmtEraDate,
+  fmtEraYM,
   daysUntil,
   latestRecord,
   getStatus,
@@ -46,7 +47,8 @@ function AddMachineModal({ onClose, onSave, existingNos, kishuOptions, makerOpti
     maker: "",
     katashiki: "",
     chassisNo: "",
-    basho: "",
+    purchaseDate: "",
+    firstReg: "",
     cycle: 365,
     hours: 0,
     nextLegalDate: "",
@@ -82,7 +84,8 @@ function AddMachineModal({ onClose, onSave, existingNos, kishuOptions, makerOpti
         maker: form.maker,
         katashiki: form.katashiki.trim(),
         chassis_no: form.chassisNo.trim(),
-        basho: form.basho.trim(),
+        purchase_date: form.purchaseDate || null,
+        first_registration: form.firstReg ? `${form.firstReg}-01` : null,
         cycle_days: Number(form.cycle) || 365,
         hours: Number(form.hours) || 0,
         next_legal_date: form.nextLegalDate || null,
@@ -121,9 +124,14 @@ function AddMachineModal({ onClose, onSave, existingNos, kishuOptions, makerOpti
             <input className="input" placeholder="例：12345678" value={form.chassisNo} onChange={set("chassisNo")} />
           </Field>
         </div>
-        <Field label="配置場所">
-          <input className="input" placeholder="例：第一現場" value={form.basho} onChange={set("basho")} />
-        </Field>
+        <div className="grid-2">
+          <Field label="購入年月日">
+            <input type="date" className="input" value={form.purchaseDate} onChange={set("purchaseDate")} />
+          </Field>
+          <Field label="初年度登録（年月）">
+            <input type="month" className="input" value={form.firstReg} onChange={set("firstReg")} />
+          </Field>
+        </div>
         <div className="grid-2">
           <Field label="点検周期（日）">
             <input type="number" min="1" className="input" value={form.cycle} onChange={set("cycle")} />
@@ -163,7 +171,8 @@ function EditMachineModal({ machine, onClose, onSave, existingNos, kishuOptions,
     maker: machine.maker || "",
     katashiki: machine.katashiki || "",
     chassisNo: machine.chassis_no || "",
-    basho: machine.basho || "",
+    purchaseDate: machine.purchase_date || "",
+    firstReg: machine.first_registration ? machine.first_registration.slice(0, 7) : "",
     cycle: machine.cycle_days,
     hours: machine.hours,
     nextLegalDate: machine.next_legal_date || "",
@@ -208,7 +217,8 @@ function EditMachineModal({ machine, onClose, onSave, existingNos, kishuOptions,
         maker: form.maker,
         katashiki: form.katashiki.trim(),
         chassis_no: form.chassisNo.trim(),
-        basho: form.basho.trim(),
+        purchase_date: form.purchaseDate || null,
+        first_registration: form.firstReg ? `${form.firstReg}-01` : null,
         cycle_days: Number(form.cycle) || 365,
         hours: Number(form.hours) || 0,
         next_legal_date: form.nextLegalDate || null,
@@ -247,9 +257,14 @@ function EditMachineModal({ machine, onClose, onSave, existingNos, kishuOptions,
             <input className="input" placeholder="例：12345678" value={form.chassisNo} onChange={set("chassisNo")} />
           </Field>
         </div>
-        <Field label="配置場所">
-          <input className="input" placeholder="例：第一現場" value={form.basho} onChange={set("basho")} />
-        </Field>
+        <div className="grid-2">
+          <Field label="購入年月日">
+            <input type="date" className="input" value={form.purchaseDate} onChange={set("purchaseDate")} />
+          </Field>
+          <Field label="初年度登録（年月）">
+            <input type="month" className="input" value={form.firstReg} onChange={set("firstReg")} />
+          </Field>
+        </div>
         <div className="grid-2">
           <Field label="点検周期（日）">
             <input type="number" min="1" className="input" value={form.cycle} onChange={set("cycle")} />
@@ -514,7 +529,9 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
           <div><p className="dt">メーカー</p><p className="dd">{machine.maker || "―"}</p></div>
           <div><p className="dt">型式</p><p className="dd">{machine.katashiki || "―"}</p></div>
           <div><p className="dt">車台番号</p><p className="dd">{machine.chassis_no || "―"}</p></div>
-          <div><p className="dt">配置場所</p><p className="dd">{machine.basho || "―"}</p></div>
+          <div><p className="dt">購入年月日</p><p className="dd">{machine.purchase_date ? fmtDate(machine.purchase_date) : "―"}</p></div>
+          <div><p className="dt">初年度登録</p><p className="dd">{machine.first_registration ? fmtEraYM(machine.first_registration) : "―"}</p></div>
+          <div><p className="dt">アワーメーター</p><p className="dd">{Number(machine.hours || 0).toLocaleString()}h</p></div>
           <div><p className="dt">点検周期</p><p className="dd">{machine.cycle_days}日ごと</p></div>
           <div><p className="dt">現在の状態</p><p className="dd" style={{ color: status.ink }}>{status.label}</p></div>
           <div><p className="dt">最終整備日</p><p className="dd">{latest ? fmtDate(latest.date) : "未整備"}</p></div>
@@ -627,12 +644,35 @@ function MachineRow({ machine, onOpen }) {
         <span className="row-sub">{[machine.maker, machine.katashiki].filter(Boolean).join(" ／ ") || "―"}</span>
         <span className="row-last">最終整備：{latest ? fmtDate(latest.date) : "未整備"}</span>
       </span>
-      <span className="row-place">{machine.basho || "―"}</span>
+      <MachineInfo machine={machine} />
       <span className="row-status">
         <Hanko tone={toneKey} size={34} />
         <span className="row-status-label" style={{ color: status.ink }}>{status.label}</span>
       </span>
     </button>
+  );
+}
+
+/* 購入年月日・初年度登録・アワーメーター（＋extra の項目）をラベル付きで並べる */
+function MachineInfo({ machine, extra = [] }) {
+  const items = [
+    { label: "購入年月日", value: machine.purchase_date ? fmtDate(machine.purchase_date) : "―" },
+    { label: "初年度登録", value: machine.first_registration ? fmtEraYM(machine.first_registration) : "―" },
+    { label: "アワーメーター", value: `${Number(machine.hours || 0).toLocaleString()}h` },
+    ...extra,
+  ];
+  return (
+    <span className="row-info">
+      {items.map((it) => (
+        <span className="row-info-cell" key={it.label}>
+          <span className="row-info-label">
+            {it.label}
+            {it.expired && <span className="expired-flag">期限切れ</span>}
+          </span>
+          <span className={"row-info-value" + (it.expired ? " is-expired" : "")}>{it.value}</span>
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -658,28 +698,19 @@ function SearchResultRow({ machine, onSelect }) {
         <span className="row-title">{machine.kishu || "（機種未登録）"}</span>
         <span className="row-sub">{[machine.maker, machine.katashiki].filter(Boolean).join(" ／ ") || "―"}</span>
       </span>
-      <span className="row-legal-date">
-        <span className="row-legal-date-label">アワーメーター</span>
-        <span className="row-legal-date-value">{Number(machine.hours || 0).toLocaleString()}h</span>
-      </span>
-      {machine.shaken_date && (
-        <span className="row-legal-date">
-          <span className="row-legal-date-label">
-            車検満了日{shakenExpired && <span className="expired-flag">期限切れ</span>}
-          </span>
-          <span className={"row-legal-date-value" + (shakenExpired ? " is-expired" : "")}>
-            {fmtEraDate(machine.shaken_date)}
-          </span>
-        </span>
-      )}
-      <span className="row-legal-date">
-        <span className="row-legal-date-label">
-          次回特定自主検査{legalExpired && <span className="expired-flag">期限切れ</span>}
-        </span>
-        <span className={"row-legal-date-value" + (legalExpired ? " is-expired" : "")}>
-          {machine.next_legal_date ? fmtEraDate(machine.next_legal_date) : "未設定"}
-        </span>
-      </span>
+      <MachineInfo
+        machine={machine}
+        extra={[
+          ...(machine.shaken_date
+            ? [{ label: "車検満了日", value: fmtEraDate(machine.shaken_date), expired: shakenExpired }]
+            : []),
+          {
+            label: "次回特定自主検査",
+            value: machine.next_legal_date ? fmtEraDate(machine.next_legal_date) : "未設定",
+            expired: legalExpired,
+          },
+        ]}
+      />
       <Hanko tone={toneKey} size={26} />
     </button>
   );
@@ -790,7 +821,7 @@ function AlertRow({ machine, onOpenDetail }) {
           <span className="row-title">{machine.kishu || "（機種未登録）"}</span>
           <span className="row-sub">{[machine.maker, machine.katashiki].filter(Boolean).join(" ／ ") || "―"}</span>
         </span>
-        <span className="row-place">{machine.basho || "―"}</span>
+        <MachineInfo machine={machine} />
       </div>
       <button
         type="button"
@@ -1473,14 +1504,14 @@ function BackupCard({ profile }) {
     try {
       const { machines } = await loadAll();
       const header = [
-        "管理番号", "機種", "メーカー", "型式", "車台番号", "配置場所", "点検周期(日)", "稼働時間(h)",
+        "管理番号", "機種", "メーカー", "型式", "車台番号", "購入年月日", "初年度登録", "点検周期(日)", "稼働時間(h)",
         "次回特定自主検査予定日", "次回車検日", "整備日", "実施者", "整備時の稼働時間(h)", "整備内容", "メモ",
         "次回点検予定日", "記録の次回特定自主検査予定日", "整備写真URL", "機械写真URL",
       ];
       const rows = [header];
       byKanriNo(machines).forEach((m) => {
         const base = [
-          m.kanri_no, m.kishu, m.maker, m.katashiki, m.chassis_no, m.basho, m.cycle_days, m.hours,
+          m.kanri_no, m.kishu, m.maker, m.katashiki, m.chassis_no, m.purchase_date, m.first_registration ? m.first_registration.slice(0, 7) : "", m.cycle_days, m.hours,
           m.next_legal_date, m.shaken_date,
         ];
         const records = [...(m.maintenance_records || [])].sort((a, b) => (a.date < b.date ? 1 : -1));

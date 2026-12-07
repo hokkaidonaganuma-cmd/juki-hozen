@@ -173,3 +173,9 @@ Supabase の **Authentication → URL Configuration** の Site URL / Redirect UR
   - 「Excel用の一覧（CSV）」：機械と整備記録を1行ずつ並べた `.csv` ファイル（Excelで開けます）。
   - データベースの変更は不要です。復元（読み込み）機能は未実装です。
   - Excel用の一覧（CSV）には整備記録のメモも含まれます。
+
+## 追加された変更（第14弾）
+- 機械に「購入年月日」「初年度登録（年月）」を追加（新規登録・機械情報の編集で入力可）
+- 検索結果／メーカー別一覧／点検リストに「購入年月日｜初年度登録｜アワーメーター｜次回特定自主検査」をラベル付きで表示
+- 「配置場所」を全画面・バックアップCSVから削除（詳細画面の枠は購入年月日・初年度登録・アワーメーターに）
+- ※ supabase/schema.sql を SQL Editor で再実行してください（purchase_date / first_registration 列の追加）

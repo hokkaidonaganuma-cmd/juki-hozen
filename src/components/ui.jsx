@@ -39,6 +39,15 @@ export function fmtEraDate(s) {
   return `${era.name}${yearLabel}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
+export function fmtEraYM(s) {
+  if (!s) return "―";
+  const d = new Date(s.slice(0, 7) + "-01T00:00:00");
+  const era = ERAS.find((e) => d >= e.start) || ERAS.find((e) => d.getFullYear() >= e.start.getFullYear());
+  if (!era) return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+  const eraYear = d.getFullYear() - era.start.getFullYear() + 1;
+  return `${era.name}${eraYear === 1 ? "元" : eraYear}年${d.getMonth() + 1}月`;
+}
+
 export function daysUntil(dateStr) {
   const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00");
   const target = new Date(dateStr + "T00:00:00");
