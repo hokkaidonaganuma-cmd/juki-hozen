@@ -529,11 +529,17 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
           <div><p className="dt">メーカー</p><p className="dd">{machine.maker || "―"}</p></div>
           <div><p className="dt">型式</p><p className="dd">{machine.katashiki || "―"}</p></div>
           <div><p className="dt">車台番号</p><p className="dd">{machine.chassis_no || "―"}</p></div>
-          <div><p className="dt">購入年月日</p><p className="dd">{machine.purchase_date ? fmtDate(machine.purchase_date) : "―"}</p></div>
-          <div><p className="dt">初年度登録</p><p className="dd">{machine.first_registration ? fmtEraYM(machine.first_registration) : "―"}</p></div>
           <div><p className="dt">アワーメーター</p><p className="dd">{Number(machine.hours || 0).toLocaleString()}h</p></div>
           <div><p className="dt">点検周期</p><p className="dd">{machine.cycle_days}日ごと</p></div>
           <div><p className="dt">現在の状態</p><p className="dd" style={{ color: status.ink }}>{status.label}</p></div>
+        </div>
+
+        {/* 日付まわり（購入・初年度登録・最終整備・次回特定自主検査）をひとまとめに */}
+        <div className="detail-dates">
+          <p className="detail-dates-title">日付</p>
+          <div className="detail-dates-grid">
+          <div><p className="dt">購入年月日</p><p className="dd">{machine.purchase_date ? fmtDate(machine.purchase_date) : "―"}</p></div>
+          <div><p className="dt">初年度登録</p><p className="dd">{machine.first_registration ? fmtEraYM(machine.first_registration) : "―"}</p></div>
           <div><p className="dt">最終整備日</p><p className="dd">{latest ? fmtDate(latest.date) : "未整備"}</p></div>
           <div>
             <p className="dt">次回特定自主検査予定</p>
@@ -549,6 +555,7 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
               </p>
             </div>
           )}
+          </div>
         </div>
       </div>
 
@@ -676,6 +683,22 @@ function MachineInfo({ machine, extra = [] }) {
   );
 }
 
+// 車検満了日（あれば）と次回特定自主検査。期限切れには印を付ける
+function deadlineItems(machine) {
+  const legalExpired = machine.next_legal_date && daysUntil(machine.next_legal_date) < 0;
+  const shakenExpired = machine.shaken_date && daysUntil(machine.shaken_date) < 0;
+  return [
+    ...(machine.shaken_date
+      ? [{ label: "車検満了日", value: fmtEraDate(machine.shaken_date), expired: shakenExpired }]
+      : []),
+    {
+      label: "次回特定自主検査",
+      value: machine.next_legal_date ? fmtEraDate(machine.next_legal_date) : "未設定",
+      expired: legalExpired,
+    },
+  ];
+}
+
 /* ------------------------- Machine search (any status) --------------------- */
 function SearchResultRow({ machine, onSelect }) {
   const status = getStatus(machine);
@@ -698,19 +721,7 @@ function SearchResultRow({ machine, onSelect }) {
         <span className="row-title">{machine.kishu || "（機種未登録）"}</span>
         <span className="row-sub">{[machine.maker, machine.katashiki].filter(Boolean).join(" ／ ") || "―"}</span>
       </span>
-      <MachineInfo
-        machine={machine}
-        extra={[
-          ...(machine.shaken_date
-            ? [{ label: "車検満了日", value: fmtEraDate(machine.shaken_date), expired: shakenExpired }]
-            : []),
-          {
-            label: "次回特定自主検査",
-            value: machine.next_legal_date ? fmtEraDate(machine.next_legal_date) : "未設定",
-            expired: legalExpired,
-          },
-        ]}
-      />
+      <MachineInfo machine={machine} extra={deadlineItems(machine)} />
       <Hanko tone={toneKey} size={26} />
     </button>
   );
@@ -821,7 +832,7 @@ function AlertRow({ machine, onOpenDetail }) {
           <span className="row-title">{machine.kishu || "（機種未登録）"}</span>
           <span className="row-sub">{[machine.maker, machine.katashiki].filter(Boolean).join(" ／ ") || "―"}</span>
         </span>
-        <MachineInfo machine={machine} />
+        <MachineInfo machine={machine} extra={deadlineItems(machine)} />
       </div>
       <button
         type="button"

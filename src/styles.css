@@ -164,6 +164,8 @@ body { margin: 0; }
 .alert-row { border: 1px solid var(--washi-line); border-radius: 12px; background: #fffdf7; overflow: hidden; }
 .alert-row-main { display: flex; align-items: center; gap: 14px; padding: 14px 16px; cursor: pointer; }
 .alert-row-main:hover { background: var(--washi-deep); }
+/* 要点検・点検間近も検索結果と同じ並び（情報欄を右寄せ） */
+.alert-row-main .row-main { flex: 1; }
 .alert-row-status {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 16px;
   border: none; border-top: 1px solid var(--washi-line); background: var(--washi-deep);
@@ -185,6 +187,8 @@ body { margin: 0; }
 .row-info { display: flex; align-items: stretch; gap: 0; flex-shrink: 0; }
 .row-info-cell { display: flex; flex-direction: column; gap: 2px; padding: 0 12px; border-left: 1px solid var(--washi-line); min-width: 0; }
 .row-info-cell:first-child { border-left: none; }
+/* 縦に並んだ行で列の位置がそろうよう最小幅をとる */
+.row-info-cell { min-width: 78px; }
 .row-info-label { font-size: 10.5px; color: var(--sumi-soft); white-space: nowrap; }
 .row-info-value { font-size: 13px; font-weight: 700; color: var(--indigo-800); white-space: nowrap; }
 .row-info-value.is-expired { color: #a5312b; }
@@ -214,6 +218,11 @@ body { margin: 0; }
 .tag-mini { text-transform: uppercase; letter-spacing: 0.12em; font-size: 11px; color: var(--sumi-soft); margin: 0 0 4px; }
 .detail-no { font-family: 'Shippori Mincho', serif; font-size: 26px; margin: 0; color: var(--indigo-800); }
 .detail-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 22px; }
+.detail-dates { margin-top: 18px; padding: 14px 16px; background: var(--washi); border: 1px solid var(--washi-line); border-radius: 12px; }
+.detail-dates-title { margin: 0 0 10px; font-size: 12px; font-weight: 700; color: var(--indigo-800); letter-spacing: 0.1em; }
+.detail-dates-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 0; }
+.detail-dates-grid > div { padding: 0 16px; border-left: 1px solid var(--washi-line); }
+.detail-dates-grid > div:first-child { padding-left: 0; border-left: none; }
 .dt { font-size: 11.5px; color: var(--sumi-soft); margin: 0 0 3px; }
 .dd { font-size: 14.5px; font-weight: 600; margin: 0; }
 .history-head { display: flex; align-items: center; justify-content: space-between; }
@@ -347,6 +356,9 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   .alert-row-main { flex-wrap: wrap; }
   .row-status { grid-column: 2; justify-content: flex-start; }
   .detail-grid { grid-template-columns: 1fr 1fr; }
+  .detail-dates-grid { grid-template-columns: 1fr 1fr; }
+  .detail-dates-grid > div { padding: 0; border-left: none; }
+  .alert-row-main .row-info { order: 5; width: 100%; padding-top: 8px; border-top: 1px dashed var(--washi-line); }
   .grid-2 { grid-template-columns: 1fr; }
   .record-row { padding: 12px 14px; }
   .filter-group { min-width: 0; }
