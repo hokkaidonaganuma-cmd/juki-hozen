@@ -496,15 +496,7 @@ function EditRecordModal({ machine, record, onClose, onSave, contentOptions, onA
 }
 
 /* ------------------------------ Detail ------------------------------ */
-// 今日から days 日後（YYYY-MM-DD・端末の日付）
-function dateAfterDays(days) {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRecord, onEditMachine, onResetCycle }) {
+function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRecord, onEditMachine }) {
   const status = getStatus(machine);
   const toneKey = Object.keys(TONES).find((k) => TONES[k] === status);
   const latest = latestRecord(machine);
@@ -539,26 +531,7 @@ function MachineDetail({ machine, onBack, onAddRecord, onEditRecord, onDeleteRec
           <div><p className="dt">車台番号</p><p className="dd">{machine.chassis_no || "―"}</p></div>
           <div><p className="dt">アワーメーター</p><p className="dd">{Number(machine.hours || 0).toLocaleString()}h</p></div>
           <div><p className="dt">点検周期</p><p className="dd">{machine.cycle_days}日ごと</p></div>
-          <div>
-            <p className="dt">現在の状態</p>
-            <p className="dd" style={{ color: status.ink }}>{status.label}</p>
-            {onResetCycle && (toneKey === "soon" || toneKey === "due") && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm reset-cycle-btn"
-                onClick={() => {
-                  const days = Number(machine.cycle_days) || 365;
-                  const next = dateAfterDays(days);
-                  const ok = window.confirm(
-                    `点検間隔をリセットします。\n\n次回特定自主検査予定：${machine.next_legal_date ? fmtDate(machine.next_legal_date) : "―"} → ${fmtDate(next)}（今日から${days}日後）\n\n点検・整備をしなくてよい場合だけ使ってください。よろしいですか？`
-                  );
-                  if (ok) onResetCycle(next);
-                }}
-              >
-                点検間隔をリセット
-              </button>
-            )}
-          </div>
+          <div><p className="dt">現在の状態</p><p className="dd" style={{ color: status.ink }}>{status.label}</p></div>
         </div>
 
         {/* 日付まわり（購入・初年度登録・最終整備・次回特定自主検査）をひとまとめに */}
@@ -1883,18 +1856,6 @@ export default function Ledger({ profile, userId, workspace, onProfileChange, on
     setMachines((prev) => prev.map((x) => (x.id === ledgerId ? { ...x, ...patch } : x)));
   }, [machines]);
 
-  // 点検間近・要点検の機械で、点検しなくてよいときに次回予定を「今日から点検周期の日数後」に付け直す
-  const handleResetCycle = async (next) => {
-    const id = selected.id;
-    try {
-      await api.updateMachine(id, { next_legal_date: next });
-    } catch (err) {
-      window.alert(err.message || "リセットできませんでした。");
-      return;
-    }
-    setMachines((prev) => prev.map((m) => (m.id === id ? { ...m, next_legal_date: next } : m)));
-  };
-
   const handleDeleteMachine = async (id) => {
     await api.deleteMachine(id);
     setMachines((prev) => prev.filter((m) => m.id !== id));
@@ -2059,7 +2020,6 @@ export default function Ledger({ profile, userId, workspace, onProfileChange, on
                 onEditRecord={canWrite ? (r) => setEditingRecord(r) : undefined}
                 onDeleteRecord={isAdmin ? handleDeleteRecord : undefined}
                 onEditMachine={isAdmin ? () => setShowEditMachine(true) : undefined}
-                onResetCycle={canWrite ? handleResetCycle : undefined}
               />
             ) : machines.length === 0 ? (
               <div className="empty-state">
